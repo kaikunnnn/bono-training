@@ -116,7 +116,7 @@ async function checkAIEndpoint() {
     } else if (res.status === 500) {
       const body = await res.text();
       log('AI endpoint', 'error',
-        `500 Internal Server Error — サーバー側のエラー（GROQ_API_KEY が Vercel に設定されているか確認）`,
+        `500 Internal Server Error — サーバー側のエラー（Vercel のログで [ai-chat] Error の中身を確認。キー未設定・モデルの提供終了・Groq の混雑など）`,
         { レスポンス: body }
       );
     } else if (res.status === 405) {

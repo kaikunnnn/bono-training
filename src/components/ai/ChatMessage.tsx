@@ -2,6 +2,7 @@
 
 import React from 'react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
 import type { ChatMessage as ChatMessageType } from '@/hooks/useAIChat';
 import { AIAvatar } from './AIAvatar';
@@ -43,11 +44,22 @@ const ChatMessage = ({ message }: ChatMessageProps) => {
             '[&_h2]:text-base [&_h2]:font-bold [&_h2]:mt-4',
             '[&_h3]:text-sm [&_h3]:font-bold [&_h3]:mt-3',
             '[&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_code]:text-xs',
+            '[&_table]:w-full [&_table]:border-collapse [&_table]:text-xs',
+            '[&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-bold',
+            '[&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5 [&_td]:align-top',
           )}
         >
           {message.content ? (
             <ReactMarkdown
+              // AI は比較の答えで表を使うことがあるため、表（GFM）を表示できるようにする
+              remarkPlugins={[remarkGfm]}
               components={{
+                // 幅の狭い画面でも表がはみ出さないよう、横にスクロールできる箱で包む
+                table: ({ children }) => (
+                  <div className="overflow-x-auto">
+                    <table>{children}</table>
+                  </div>
+                ),
                 a: ({ href, children }) => (
                   <a href={href} target={href?.startsWith('http') ? '_blank' : undefined} rel="noopener noreferrer">
                     {children}

@@ -86,9 +86,10 @@ export function useAIChat() {
           setMessages((prev) => prev.filter((m) => m.id !== assistantMessage.id));
           setIsLoading(false);
           return;
-        } else if (status === 500) {
-          console.error('[BONO AI] 原因候補: GROQ_API_KEY が Vercel のプレビュー環境に設定されていない');
-          console.error('[BONO AI] 確認: Vercel Dashboard → Settings → Environment Variables → GROQ_API_KEY の "Preview" チェックを確認');
+        } else if (status >= 500) {
+          // 500 の原因はキー未設定に限らない（例: AI のモデルが提供終了して 404 が返り、500 になった）。
+          // 原因は Vercel のログ（[ai-chat] Error）で確かめる。
+          console.error('[BONO AI] サーバー側のエラー。Vercel のログで [ai-chat] Error を確認してください');
         } else if (status === 404) {
           console.error('[BONO AI] /api/ai-chat が見つかりません。Vercel にデプロイされていない可能性があります');
         } else if (status === 405) {
@@ -132,10 +133,10 @@ export function useAIChat() {
           }
         }
       }
-    } catch (err: any) {
-      if (err.name === 'AbortError') return;
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       console.error('[BONO AI] 送信エラー:', err);
-      setError(`回答の取得に失敗しました（${err.message}）。コンソールを確認してください。`);
+      setError('いまAIが使えません。少し時間をおいてお試しください。');
       setMessages((prev) => prev.filter((m) => m.id !== assistantMessage.id));
     } finally {
       // ストリーミング完了
