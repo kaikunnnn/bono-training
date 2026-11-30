@@ -30,6 +30,7 @@ export type FailureType =
   | "auth" // 401: キーが無効
   | "server" // 5xx: Groq 側の不調
   | "network" // 通信エラー・タイムアウト
+  | "too_large" // 413: 1回に送る量がモデルの1分あたり上限そのものを超えた（待っても予備でも通らない）
   | "bad_request"; // 400 など: 送った中身が受け付けられない（設定・コードの問題）
 
 export interface ClassifiedFailure {
@@ -46,7 +47,7 @@ export interface AttemptLog {
 }
 
 /** 運用に知らせる理由（Slack 通知の種類） */
-export type AlertReason = "model_gone" | "auth" | "all_failed" | "bad_request";
+export type AlertReason = "model_gone" | "auth" | "all_failed" | "bad_request" | "too_large";
 
 /** 会員に出す文の種類 */
 export type MemberFacingKind = "busy" | "unavailable";
@@ -157,6 +158,7 @@ export function classifyError(err: unknown): ClassifiedFailure {
   if (status === undefined) return { type: "network", code };
   if (status === 429) return { type: "rate_limited", status, code, retryAfterMs: readRetryAfterMs(e?.headers) };
   if (status === 401) return { type: "auth", status, code };
+  if (status === 413) return { type: "too_large", status, code };
   if (status === 404 || code === "model_not_found" || code === "model_decommissioned") {
     return { type: "model_gone", status, code };
   }
@@ -196,6 +198,7 @@ export async function startCompletion(opts: StartOptions): Promise<StartResult> 
       if (a.failure.type === "model_gone") set.add("model_gone");
       if (a.failure.type === "auth") set.add("auth");
       if (a.failure.type === "bad_request") set.add("bad_request");
+      if (a.failure.type === "too_large") set.add("too_large");
     }
     return [...set];
   };
@@ -230,9 +233,9 @@ export async function startCompletion(opts: StartOptions): Promise<StartResult> 
     ]);
   }
 
-  // 予備に切り替えない（401 / 400）か、予備が無い
+  // 予備に切り替えない（401 / 400 / 413）か、予備が無い
   const kind: MemberFacingKind = result.type === "rate_limited" ? "busy" : "unavailable";
   const alerts = alertsFrom();
-  if (!alerts.includes("auth") && !alerts.includes("bad_request")) alerts.push("all_failed");
+  if (!alerts.some((a) => a === "auth" || a === "bad_request" || a === "too_large")) alerts.push("all_failed");
   throw new AiChatUnavailableError(kind, attempts, alerts);
 }

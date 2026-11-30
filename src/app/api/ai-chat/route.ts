@@ -43,10 +43,12 @@ const GROQ_FALLBACK_MODEL = process.env.GROQ_FALLBACK_MODEL ?? "openai/gpt-oss-1
 // 答えの上限。gpt-oss は「考える」分も含めて数えるため、旧モデル時代の 1024 より大きくする。
 const MAX_TOKENS = 2048;
 
-// 会話の履歴は毎回まるごと送られる。長い会話で1回の量が膨らみ Groq の1分あたり上限に
-// 当たらないよう、直近のやりとりだけを送る。
-const MAX_HISTORY_MESSAGES = 8;
-const MAX_MESSAGE_CHARS = 2000;
+// 会話の履歴は毎回まるごと送られてくる。長い会話で1回の量が膨らみ Groq の1分あたり上限
+// （8,000）に当たらないよう、直近2往復（今回の質問を含め4件）だけを、長さを切って送る。
+// 実測（2026-11-30）: 1問目 約3,050、3往復を全部付けた4問目は 約4,700 だった。
+const MAX_HISTORY_MESSAGES = 4;
+const MAX_USER_MESSAGE_CHARS = 1000;
+const MAX_ASSISTANT_MESSAGE_CHARS = 800;
 
 // 会員向けの文（種類ごと）。画面（useAIChat）は code で出し分ける。
 const MEMBER_MESSAGES = {
@@ -257,7 +259,10 @@ export async function POST(req: NextRequest) {
     const history = messages
       .filter((m) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
       .slice(-MAX_HISTORY_MESSAGES)
-      .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) }));
+      .map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, m.role === "user" ? MAX_USER_MESSAGE_CHARS : MAX_ASSISTANT_MESSAGE_CHARS),
+      }));
     if (history.length === 0) {
       await forgetUsage();
       return jsonError("messages is required", 400);

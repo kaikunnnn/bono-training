@@ -144,3 +144,13 @@ describe("classifyError / parseGroqDuration", () => {
     expect(parseGroqDuration("")).toBeUndefined();
   });
 });
+
+describe("413（1回の量が大きすぎる）", () => {
+  it("予備に切り替えず、量の問題として知らせる", async () => {
+    const { create, calls } = fakeCreate([groqError(413, "rate_limit_exceeded"), fakeStream(["a"])]);
+    const err = await startCompletion({ create, request, primaryModel: PRIMARY, fallbackModel: FALLBACK, maxTokens: 10, sleep: async () => {} }).catch((e) => e);
+    expect(err.kind).toBe("unavailable");
+    expect(err.alerts).toEqual(["too_large"]);
+    expect(calls).toHaveLength(1);
+  });
+});

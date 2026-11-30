@@ -18,6 +18,7 @@ const REASON_TEXT: Record<AlertReason, string> = {
   model_gone: "AIのモデルが見つかりません（提供終了・名前違いの可能性）。GROQ_MODEL / GROQ_FALLBACK_MODEL を見直してください",
   auth: "Groq のキーが無効です（401）。Vercel の GROQ_API_KEY を確認してください",
   all_failed: "1つ目のモデルも予備のモデルも使えず、会員に「使えません」を出しました",
+  too_large: "1回に送る量が Groq の1分あたり上限を超えました（413）。コンテンツ一覧や履歴の上限を見直してください",
   bad_request: "Groq が送った中身を受け付けません（400 など）。モデルとパラメータの組み合わせを確認してください",
 };
 
