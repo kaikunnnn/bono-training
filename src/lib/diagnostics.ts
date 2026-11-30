@@ -75,7 +75,8 @@ async function checkSanityConnection() {
     } else {
       log('Sanity CDN', 'warn', `予期しないステータス: ${res.status}`, await res.text());
     }
-  } catch (err: any) {
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null;
     if (err?.message?.includes('Failed to fetch') || err?.message?.includes('NetworkError')) {
       log('Sanity CDN', 'error',
         'ネットワークエラー（CORS ブロックの可能性大）',
@@ -113,10 +114,16 @@ async function checkAIEndpoint() {
       // C-1 でログイン必須化。無認証プローブは 401 になるが、これはエンドポイントが
       // 生きている（＝到達可能）証拠なので ok 扱いにする。
       log('AI endpoint', 'ok', '/api/ai-chat は応答しています（401=要ログイン。正常）');
-    } else if (res.status === 500) {
+    } else if (res.status === 500 || res.status === 503) {
       const body = await res.text();
       log('AI endpoint', 'error',
-        `500 Internal Server Error — サーバー側のエラー（Vercel のログで [ai-chat] Error の中身を確認。キー未設定・モデルの提供終了・Groq の混雑など）`,
+        `${res.status} — AIが使えない状態（Vercel のログで [ai-chat] Error の中身を確認。キー無効・モデルの提供終了・Groq の不調など。運用 Slack にも通知が出る）`,
+        { レスポンス: body }
+      );
+    } else if (res.status === 429) {
+      const body = await res.text();
+      log('AI endpoint', 'warn',
+        `429 — 混雑（code: ai_busy＝Groq の1分あたり上限）または回数の上限（code: user_rate_limited）`,
         { レスポンス: body }
       );
     } else if (res.status === 405) {
@@ -124,7 +131,8 @@ async function checkAIEndpoint() {
     } else {
       log('AI endpoint', 'warn', `ステータス: ${res.status}`, await res.text());
     }
-  } catch (err: any) {
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null;
     log('AI endpoint', 'error',
       '/api/ai-chat に到達できません。Vercel にデプロイされていない可能性があります',
       err?.message
@@ -153,6 +161,6 @@ export async function runDiagnostics() {
 
 // ブラウザコンソールから window.__bonoDiag() で手動実行できるようにする
 if (typeof window !== 'undefined') {
-  (window as any).__bonoDiag = runDiagnostics;
+  (window as unknown as { __bonoDiag?: typeof runDiagnostics }).__bonoDiag = runDiagnostics;
   console.log(`${LOG_PREFIX} 💡 コンソールで window.__bonoDiag() を実行すると詳細診断ができます`);
 }

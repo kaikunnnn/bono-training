@@ -1,23 +1,60 @@
-import { NextRequest } from "next/server";
+import { NextRequest, after } from "next/server";
 import Groq from "groq-sdk";
+import type { ChatCompletionCreateParamsStreaming } from "groq-sdk/resources/chat/completions";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { client } from "@/lib/sanity";
 import { NOT_DOC_FILTER } from "@/lib/doc-content-utils";
+import {
+  buildContextText,
+  type SanityGuide,
+  type SanityLesson,
+  type SanityRoadmap,
+} from "@/lib/ai-chat/context";
+import {
+  AiChatUnavailableError,
+  startCompletion,
+  type AlertReason,
+  type AttemptLog,
+  type CreateCompletion,
+} from "@/lib/ai-chat/groq-call";
+import { notifyAiChatOps } from "@/lib/ai-chat/ops-alert";
 
 // Edge ではなく Node.js 環境で実行（Groq SDK の streaming に必要）
 export const runtime = "nodejs";
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || "" });
+// SDK の自動リトライは切る（待ちが長い 429 でも黙って待ち続けてしまうため）。
+// 待って再送・予備モデルへの切り替えは startCompletion（src/lib/ai-chat/groq-call.ts）で行う。
+// timeout は「返事が始まるまで」の上限。長く固まったら通信エラーとして予備モデルへ回す。
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || "", maxRetries: 0, timeout: 30_000 });
+
+/** startCompletion に渡す Groq 呼び出し（stream: true 固定の params を受け取る） */
+const createGroqCompletion: CreateCompletion = (params) =>
+  groq.chat.completions.create(params as unknown as ChatCompletionCreateParamsStreaming);
 
 // 使うモデル。Groq はモデルを予告して提供終了することがある（例: llama-3.3-70b-versatile は
 // 2026-08-16 に終了し、以降このチャットは 404 で止まっていた）。次に終了したときに
 // コードを変えずに差し替えられるよう、環境変数 GROQ_MODEL で上書きできるようにする。
 // 既定は Groq で使える OpenAI のモデルのうち一番安い gpt-oss-20b。
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
-// reasoning_effort は考えるモデル（gpt-oss）だけが受け付ける。他のモデルに送ると 400 になるので付け分ける。
-const IS_REASONING_MODEL = GROQ_MODEL.startsWith("openai/gpt-oss");
+// 予備のモデル。1つ目が混雑（429）・提供終了（404）・Groq の不調（5xx）・通信エラーのときに1回だけ使う。
+// 無料プランの上限はモデルごとに別なので、1つ目が混んでいても予備は空いていることが多い。
+// 空文字を入れると予備を使わない。
+const GROQ_FALLBACK_MODEL = process.env.GROQ_FALLBACK_MODEL ?? "openai/gpt-oss-120b";
 // 答えの上限。gpt-oss は「考える」分も含めて数えるため、旧モデル時代の 1024 より大きくする。
 const MAX_TOKENS = 2048;
+
+// 会話の履歴は毎回まるごと送られてくる。長い会話で1回の量が膨らみ Groq の1分あたり上限
+// （8,000）に当たらないよう、直近2往復（今回の質問を含め4件）だけを、長さを切って送る。
+// 実測（2026-11-30）: 1問目 約3,050、3往復を全部付けた4問目は 約4,700 だった。
+const MAX_HISTORY_MESSAGES = 4;
+const MAX_USER_MESSAGE_CHARS = 1000;
+const MAX_ASSISTANT_MESSAGE_CHARS = 800;
+
+// 会員向けの文（種類ごと）。画面（useAIChat）は code で出し分ける。
+const MEMBER_MESSAGES = {
+  ai_busy: "混み合っています。1分ほどおいてもう一度送ってください",
+  ai_unavailable: "いまAIが使えません。少し時間をおいてお試しください",
+} as const;
 
 // Supabase（認証・レート制限のカウント用）。questions/submit と同じ env を使う。
 const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -27,8 +64,8 @@ const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 // 保存先は ai_chat_usage テーブル（1リクエスト1行）。直近1時間の行数をcountして判定する。
 const RATE_LIMIT_PER_HOUR = 30;
 
-function jsonError(message: string, status: number): Response {
-  return new Response(JSON.stringify({ error: message }), {
+function jsonError(message: string, status: number, code?: string): Response {
+  return new Response(JSON.stringify({ error: message, ...(code ? { code } : {}) }), {
     status,
     headers: { "Content-Type": "application/json" },
   });
@@ -40,128 +77,33 @@ function jsonError(message: string, status: number): Response {
 
 async function fetchContext() {
   const sanity = client();
-  // Groq の payload 制限（413）回避のため取得を絞る
-  // - lessons: 最新 20、Quest タイトルだけ（articles 展開なし、tags 省略）
-  // - guides: 最新 20、description は省略してタイトル + カテゴリのみ
-  // - roadmaps: 最新 15、description は短めに
+  // 1回に送る量（Groq の1分あたりトークン上限）を抑えるため、タイトル＋リンクに要る項目だけ取る。
+  // 説明文（description / goal）は入れない（src/lib/ai-chat/context.ts の説明を参照）。
   const [lessons, guides, roadmaps] = await Promise.all([
     sanity.fetch(`*[_type == "lesson" && ${NOT_DOC_FILTER}] | order(_createdAt desc)[0...20] {
       title,
       "slug": slug.current,
-      description,
       "category": category->title,
       isPremium,
       "quests": *[_type == "quest" && references(^._id)] | order(questNumber asc) {
         questNumber,
-        title,
-        goal
+        title
       }
     }`),
     sanity.fetch(`*[_type == "guide"] | order(publishedAt desc)[0...20] {
       title,
       "slug": slug.current,
-      description,
       category,
       isPremium
     }`),
     sanity.fetch(`*[_type == "roadmap" && isPublished == true] | order(order asc)[0...15] {
       title,
       "slug": slug.current,
-      description,
       estimatedDuration
     }`),
   ]);
 
   return { lessons, guides, roadmaps };
-}
-
-interface SanityQuest {
-  questNumber?: number;
-  title: string;
-  goal?: string;
-}
-interface SanityLesson {
-  title: string;
-  slug: string;
-  description?: string;
-  category?: string;
-  isPremium?: boolean;
-  quests?: SanityQuest[];
-}
-interface SanityGuide {
-  title: string;
-  slug: string;
-  description?: string;
-  category?: string;
-  isPremium?: boolean;
-}
-interface SanityRoadmap {
-  title: string;
-  slug: string;
-  description?: string;
-  estimatedDuration?: string;
-}
-
-/**
- * タイトルの半角 | を全角 ｜ にする。
- * gpt-oss は比較の答えで表（| 区切り）をよく使う。タイトルに半角 | が残っていると
- * 表のセルが途中で割れ、リンクも壊れるため、AI に渡す前に置き換えておく。
- */
-const safeTitle = (s: string): string => s.replace(/\|/g, "｜");
-
-/** 文字列を最大 N 文字に切り詰め */
-const truncate = (s: string | undefined, max: number): string =>
-  s && s.length > max ? s.slice(0, max) + "…" : s || "";
-
-function buildContextText(
-  lessons: SanityLesson[],
-  guides: SanityGuide[],
-  roadmaps: SanityRoadmap[]
-): string {
-  const lines: string[] = [];
-
-  lines.push("## ロードマップ（学習パス）");
-  for (const r of roadmaps) {
-    lines.push(
-      `- [${safeTitle(r.title)}](/roadmaps/${r.slug}): ${truncate(r.description, 80)}${
-        r.estimatedDuration ? ` (目安: ${r.estimatedDuration})` : ""
-      }`
-    );
-  }
-
-  lines.push("\n## レッスン（コース）");
-  for (const l of lessons) {
-    const premium = l.isPremium ? " [有料]" : "";
-    lines.push(`### [${safeTitle(l.title)}](/lessons/${l.slug})${premium}`);
-    if (l.description) lines.push(`概要: ${truncate(l.description, 120)}`);
-    if (l.category) lines.push(`カテゴリ: ${l.category}`);
-
-    // Quest はタイトルのみ簡潔に列挙（article 展開は payload 削減のためスキップ）
-    if (l.quests?.length) {
-      const questLine = l.quests
-        .map((q) => `Q${q.questNumber || ""}:${safeTitle(q.title)}`)
-        .join(" / ");
-      lines.push(`  Quests: ${questLine}`);
-    }
-    lines.push("");
-  }
-
-  lines.push("\n## ガイド（読み物）");
-  const categoryLabel: Record<string, string> = {
-    career: "キャリア",
-    learning: "学習方法",
-    industry: "業界動向",
-    tools: "ツール・技術",
-  };
-  for (const g of guides) {
-    const premium = g.isPremium ? " [有料]" : "";
-    const cat = g.category ? ` [${categoryLabel[g.category] ?? g.category}]` : "";
-    lines.push(
-      `- [${safeTitle(g.title)}](/guide/${g.slug})${premium}${cat}: ${truncate(g.description, 80)}`
-    );
-  }
-
-  return lines.join("\n");
 }
 
 const SYSTEM_PROMPT = `あなたはBONO（UIUXデザイン学習サービス）のラーニングアシスタントです。
@@ -171,7 +113,7 @@ const SYSTEM_PROMPT = `あなたはBONO（UIUXデザイン学習サービス）�
 - ユーザーの現状と目標を理解する
 - 学習ステップを飛ばしていそうな場合は、正しい順序を提案する
 - BONOの具体的なコンテンツ（ロードマップ・レッスン・ガイド）を引用してアドバイスする
-- リンクは必ずMarkdown形式 [タイトル](URL) で記述する
+- リンクは必ずMarkdown形式 [タイトル](URL) で記述する（【】や「」でタイトルを囲まない。カッコの中に空白を入れない）
 - URLは必ずコンテンツ一覧に記載された相対パス（/lessonsや/roadmaps で始まる形式）をそのまま使う。絶対URLや存在しないURLは絶対に作らない
 
 ## 回答の構成
@@ -250,14 +192,21 @@ export async function POST(req: NextRequest) {
   // 読んでから insert する TOCTOU レースで上限を超過できた。これを「先に記録→自分の行を
   // 含めて count」の順に変更し、各リクエストが記録後に数えることで超過を検知する。
   // カウント/記録の失敗では止めない（best-effort。認証が第一防御、DB不調時にチャットを壊さない）。
+  // 記録した行の id は覚えておき、AI 側の失敗で答えを返せなかった回は行を消して数えないようにする
+  // （会員が自分で止めた・上限で断った回は消さない）。
+  let usageRowId: string | number | null = null;
   try {
     const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     // 1) 先に今回の利用を記録（自分の行をカウント対象に含める）
-    const { error: insertError } = await supabase
+    const { data: inserted, error: insertError } = await supabase
       .from("ai_chat_usage")
-      .insert({ user_id: user.id });
+      .insert({ user_id: user.id })
+      .select("id")
+      .single();
     if (insertError) {
       console.error("[ai-chat] usage insert failed (best-effort continue):", insertError);
+    } else {
+      usageRowId = (inserted as { id: string | number } | null)?.id ?? null;
     }
     // 2) 自分の行を含めた直近1時間の件数で判定（上限ちょうどまで許可＝ > で拒否）
     const { count, error: countError } = await supabase
@@ -268,13 +217,34 @@ export async function POST(req: NextRequest) {
     if (!countError && (count ?? 0) > RATE_LIMIT_PER_HOUR) {
       return jsonError(
         "短時間に多くのリクエストがありました。しばらく時間をおいてから再度お試しください",
-        429
+        429,
+        "user_rate_limited"
       );
     }
   } catch (e) {
     console.error("[ai-chat] Rate limit check failed:", e);
   }
 
+  /** AI 側の失敗で答えを返せなかった回を、回数から外す（失敗しても会員の操作は止めない） */
+  const forgetUsage = async () => {
+    if (usageRowId === null) return;
+    const id = usageRowId;
+    usageRowId = null;
+    try {
+      const { error } = await supabase.from("ai_chat_usage").delete().eq("id", id);
+      if (error) console.error("[ai-chat] usage delete failed:", error);
+    } catch (e) {
+      console.error("[ai-chat] usage delete failed:", e);
+    }
+  };
+
+  /** 運用への通知は返事を遅らせないよう、返事のあとに送る */
+  const alertOps = (reasons: AlertReason[], attempts: AttemptLog[]) => {
+    if (reasons.length === 0) return;
+    after(() => notifyAiChatOps(reasons, attempts));
+  };
+
+  let completion;
   try {
     const { lessons, guides, roadmaps } = await fetchContext();
     const contextText = buildContextText(
@@ -285,58 +255,97 @@ export async function POST(req: NextRequest) {
 
     const systemWithContext = `${SYSTEM_PROMPT}\n\n## BONOで学べるコンテンツ一覧\n${contextText}`;
 
-    const groqMessages: Groq.Chat.ChatCompletionMessageParam[] = [
-      { role: "system", content: systemWithContext },
-      ...messages.map((m) => ({
+    // 送れるのは会員とAIの発言だけ（system などを混ぜさせない）。直近のやりとりだけを送る。
+    const history = messages
+      .filter((m) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
+      .slice(-MAX_HISTORY_MESSAGES)
+      .map((m) => ({
         role: m.role,
-        content: m.content,
-      })),
-    ];
+        content: m.content.slice(0, m.role === "user" ? MAX_USER_MESSAGE_CHARS : MAX_ASSISTANT_MESSAGE_CHARS),
+      }));
+    if (history.length === 0) {
+      await forgetUsage();
+      return jsonError("messages is required", 400);
+    }
 
-    const stream = await groq.chat.completions.create({
-      model: GROQ_MODEL,
-      messages: groqMessages,
-      stream: true,
-      // gpt-oss は答える前に「考える」文を出し、その分も max_tokens に含まれる。
-      // low にして考える量を抑え、答えの本文が途中で切れないよう上限に余裕を持たせる。
-      ...(IS_REASONING_MODEL ? { reasoning_effort: "low" as const } : {}),
-      max_tokens: MAX_TOKENS,
-    });
-
-    const encoder = new TextEncoder();
-    const readable = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        try {
-          for await (const chunk of stream) {
-            const text = chunk.choices[0]?.delta?.content || "";
-            if (text) {
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ text })}\n\n`)
-              );
-            }
-          }
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-        } catch (err) {
-          console.error("[ai-chat stream]", err);
-        } finally {
-          controller.close();
-        }
-      },
-    });
-
-    return new Response(readable, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no",
-      },
+    completion = await startCompletion({
+      create: createGroqCompletion,
+      request: { messages: [{ role: "system", content: systemWithContext }, ...history] },
+      primaryModel: GROQ_MODEL,
+      fallbackModel: GROQ_FALLBACK_MODEL,
+      maxTokens: MAX_TOKENS,
     });
   } catch (error) {
+    await forgetUsage();
+    if (error instanceof AiChatUnavailableError) {
+      console.error("[ai-chat] Error:", error.message);
+      alertOps(error.alerts, error.attempts);
+      return error.kind === "busy"
+        ? jsonError(MEMBER_MESSAGES.ai_busy, 429, "ai_busy")
+        : jsonError(MEMBER_MESSAGES.ai_unavailable, 503, "ai_unavailable");
+    }
+    // Sanity の取得失敗など
     console.error("[ai-chat] Error:", error);
-    return new Response(JSON.stringify({ error: "Internal server error" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return jsonError(MEMBER_MESSAGES.ai_unavailable, 500, "ai_unavailable");
   }
+
+  if (completion.usedFallback) {
+    console.warn(
+      `[ai-chat] used fallback model ${completion.model}:`,
+      completion.attempts.map((a) => `${a.model}=${a.failure.type}${a.failure.status ? `/${a.failure.status}` : ""}`).join(", ")
+    );
+  }
+  alertOps(completion.alerts, completion.attempts);
+
+  const { stream } = completion;
+  const encoder = new TextEncoder();
+  // 会員が自分で止めた（画面を閉じた・中止した）ときは、失敗扱いにしない
+  let clientGone = false;
+  const readable = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (payload: string) => {
+        if (clientGone) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
+        } catch {
+          clientGone = true;
+        }
+      };
+      try {
+        for await (const chunk of stream) {
+          if (clientGone || req.signal.aborted) break;
+          const text = chunk.choices[0]?.delta?.content || "";
+          if (text) send(JSON.stringify({ text }));
+        }
+        send("[DONE]");
+      } catch (err) {
+        if (clientGone || req.signal.aborted) {
+          // 会員側で切れた。数え直しはしない（止めるたびに数えなくなる抜け道を作らない）
+        } else {
+          // Groq 側で答えの途中で切れた。画面に「途中で止まりました」を出させ、この回は数えない
+          console.error("[ai-chat stream]", err);
+          send(JSON.stringify({ error: "interrupted", code: "ai_interrupted" }));
+          await forgetUsage();
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // すでに閉じている
+        }
+      }
+    },
+    cancel() {
+      clientGone = true;
+    },
+  });
+
+  return new Response(readable, {
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

@@ -74,6 +74,9 @@ const ChatMessage = ({ message }: ChatMessageProps) => {
             <span className="inline-block w-1.5 h-4 bg-foreground/40 rounded-sm animate-pulse ml-0.5 align-middle" />
           )}
         </div>
+        {message.interrupted && (
+          <p className="mt-2 text-xs text-destructive">途中で止まりました。もう一度お試しください</p>
+        )}
       </div>
     </div>
   );
