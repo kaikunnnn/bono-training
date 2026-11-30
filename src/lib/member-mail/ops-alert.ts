@@ -56,17 +56,18 @@ const COUNT_LABELS: Record<string, string> = {
   slack_unavailable: "Slack の DM: 人数を読めなかった",
 };
 
-function countLabel(key: string): string {
-  if (COUNT_LABELS[key]) return COUNT_LABELS[key];
-  if (key.startsWith("excluded_")) return `送らない: ${reasonLabel(key.slice("excluded_".length))}`;
-  return reasonLabel(key);
+/** 件数の行の言葉と単位。知らないキー（理由コードなど）は「件」でそのまま出す */
+function countLine(key: string, n: number): string {
+  if (COUNT_LABELS[key]) return `${COUNT_LABELS[key]}: ${n}人`;
+  if (key.startsWith("excluded_")) return `送らない: ${reasonLabel(key.slice("excluded_".length))}: ${n}人`;
+  return `${reasonLabel(key)}: ${n}件`;
 }
 
 /** 通知の文面を作る（純粋関数）。withPeople が false なら名前の欄を出さない */
 export function renderMailOpsText(alert: MailOpsAlert, opts: { withPeople: boolean }): string {
   const lines = Object.entries(alert.counts)
     .filter(([, n]) => Number.isFinite(n) && n !== 0)
-    .map(([key, n]) => `• ${countLabel(key)}: ${n}人`);
+    .map(([key, n]) => `• ${countLine(key, n)}`);
   const parts = [`:email: *会員メール* ── ${alert.title}`];
   if (lines.length > 0) parts.push(lines.join("\n"));
   if (opts.withPeople) {
@@ -79,14 +80,33 @@ export function renderMailOpsText(alert: MailOpsAlert, opts: { withPeople: boole
   return parts.join("\n\n");
 }
 
-async function post(url: string, text: string): Promise<boolean> {
+/** DM が落ちた日に、通知ごとに待たないための間隔（失敗したらしばらく DM を飛ばして運用チャンネルへ） */
+const OWNER_DM_COOLDOWN_MS = 10 * 60 * 1000;
+let ownerDmFailedAt = 0;
+
+/**
+ * カイクンの DM の宛先。会員向け（SLACK_WEBHOOK_URL）・運用チャンネル（SLACK_OPS_WEBHOOK_URL）と同じ値なら、
+ * 貼り間違いとみなして使わない（名前をそちらに出さないため）
+ */
+export function ownerDmWebhookUrl(): string | null {
+  const url = (process.env.SLACK_OWNER_DM_WEBHOOK_URL ?? "").trim();
+  if (!url) return null;
+  const others = [process.env.SLACK_WEBHOOK_URL, process.env.SLACK_OPS_WEBHOOK_URL].map((v) => (v ?? "").trim());
+  if (others.includes(url)) {
+    console.warn("[member-mail] SLACK_OWNER_DM_WEBHOOK_URL is the same as a channel webhook; ignoring");
+    return null;
+  }
+  return url;
+}
+
+async function post(url: string, text: string, timeoutMs = 5_000): Promise<boolean> {
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
       // 応答が無くても cron の実行時間（60秒）を食いつぶさないように
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok;
   } catch (error) {
@@ -99,8 +119,11 @@ export const notifyMailOps: NotifyMailOps = async (alert) => {
   try {
     const hasCounts = Object.values(alert.counts).some((n) => Number.isFinite(n));
     if (!hasCounts) return;
-    const ownerDm = process.env.SLACK_OWNER_DM_WEBHOOK_URL;
-    if (ownerDm && (await post(ownerDm, renderMailOpsText(alert, { withPeople: true })))) return;
+    const ownerDm = ownerDmWebhookUrl();
+    if (ownerDm && Date.now() - ownerDmFailedAt >= OWNER_DM_COOLDOWN_MS) {
+      if (await post(ownerDm, renderMailOpsText(alert, { withPeople: true }), 3_000)) return;
+      ownerDmFailedAt = Date.now();
+    }
 
     const ops = process.env.SLACK_OPS_WEBHOOK_URL;
     if (!ops) {

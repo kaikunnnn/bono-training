@@ -84,7 +84,7 @@ describe("報告の中身（毎朝の実行）", () => {
     const store = seed("count");
     const alerts: Alert[] = [];
     const mail = new FakeMail();
-    const deps = makeDeps(store, mail, alerts, { now: () => morning("2026-11-25") });
+    const deps = makeDeps(store, mail, alerts, { now: () => morning("2026-11-25"), ownerReportNames: true });
     const result = await prepareCampaign(deps, store.campaigns.get("s-day2")!);
     expect(result.outcome).toBe("counted");
     expect(alerts).toHaveLength(1);
@@ -103,7 +103,7 @@ describe("報告の中身（毎朝の実行）", () => {
   it("数えるだけ: 今日が送る日の人がいなければ黙る", async () => {
     const store = seed("count");
     const alerts: Alert[] = [];
-    const deps = makeDeps(store, new FakeMail(), alerts, { now: () => morning("2026-11-28") });
+    const deps = makeDeps(store, new FakeMail(), alerts, { now: () => morning("2026-11-28"), ownerReportNames: true });
     const result = await prepareCampaign(deps, store.campaigns.get("s-day2")!);
     expect(result.outcome).toBe("counted");
     expect(alerts).toHaveLength(0);
@@ -113,7 +113,7 @@ describe("報告の中身（毎朝の実行）", () => {
     const store = seed("all");
     const alerts: Alert[] = [];
     const mail = new FakeMail();
-    const deps = makeDeps(store, mail, alerts, { now: () => morning("2026-11-25") });
+    const deps = makeDeps(store, mail, alerts, { now: () => morning("2026-11-25"), ownerReportNames: true });
     await prepareCampaign(deps, store.campaigns.get("s-day2")!);
     await runSendBatch(deps);
     expect(mail.sent).toHaveLength(1);
@@ -121,6 +121,20 @@ describe("報告の中身（毎朝の実行）", () => {
     expect(queued?.people?.[0]).toEqual({ heading: "送る", lines: ["山田テスト"] });
     const sent = alerts.find((a) => a.title.startsWith("送信の結果"));
     expect(sent?.people?.[0]).toEqual({ heading: "送った", lines: [`山田テスト ── ${ONBOARDING_DAY2_COPY.label}`] });
+  });
+
+  it("カイクンの DM が未設定なら名前を引かない（people を付けない）", async () => {
+    const store = seed("count");
+    let calls = 0;
+    store.getMemberLabel = async () => {
+      calls += 1;
+      return "x";
+    };
+    const alerts: Alert[] = [];
+    await prepareCampaign(makeDeps(store, new FakeMail(), alerts, { now: () => morning("2026-11-25") }), store.campaigns.get("s-day2")!);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].people).toBeUndefined();
+    expect(calls).toBe(0);
   });
 
   it("名前が取れない実装・失敗でも止めずに「名前不明」", async () => {
@@ -204,5 +218,19 @@ describe("送り先", () => {
       throw new Error("network");
     });
     await expect(notifyMailOps(alert)).resolves.toBeUndefined();
+  });
+
+  it("DM の宛先が運用チャンネル・会員向けと同じなら、貼り間違いとして名前を出さない", async () => {
+    vi.stubEnv("SLACK_OWNER_DM_WEBHOOK_URL", "https://hooks.example.invalid/ops");
+    vi.stubEnv("SLACK_OPS_WEBHOOK_URL", "https://hooks.example.invalid/ops");
+    const calls = stubFetch(() => true);
+    await notifyMailOps(alert);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).not.toContain("山田テスト");
+  });
+
+  it("知らないキー（理由コードなど）は「件」で出す", () => {
+    const text = renderMailOpsText({ title: "t", counts: { bounced: 1 } }, { withPeople: false });
+    expect(text).toContain("bounced: 1件");
   });
 });

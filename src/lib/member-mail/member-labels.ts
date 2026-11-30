@@ -32,6 +32,8 @@ export function reasonLabel(code: string): string {
 
 export const MAX_LISTED_PEOPLE = 30;
 const MAX_LABEL_LENGTH = 40;
+/** 1人分の名前を待つ上限（cron の60秒を食わないように。間に合わなければ「名前不明」） */
+export const LABEL_TIMEOUT_MS = 3_000;
 
 export function sanitizeLabel(raw: string): string {
   const oneLine = raw.replace(/[\r\n\t]+/g, " ").trim();
@@ -41,11 +43,18 @@ export function sanitizeLabel(raw: string): string {
 
 /** 1人分の名前。取れなければ「名前不明」 */
 export async function memberLabel(store: Pick<MailStore, "getMemberLabel">, userId: string): Promise<string> {
+  if (!store.getMemberLabel) return "名前不明";
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const raw = store.getMemberLabel ? await store.getMemberLabel(userId) : null;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), LABEL_TIMEOUT_MS);
+    });
+    const raw = await Promise.race([store.getMemberLabel(userId), timeout]);
     return raw && raw.trim() ? sanitizeLabel(raw) : "名前不明";
   } catch {
     return "名前不明";
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -58,11 +67,9 @@ export async function peopleLines(
   people: readonly { userId: string; suffix?: string }[],
 ): Promise<string[]> {
   const listed = people.slice(0, MAX_LISTED_PEOPLE);
-  const lines: string[] = [];
-  for (const p of listed) {
-    const name = await memberLabel(store, p.userId);
-    lines.push(p.suffix ? `${name} ── ${p.suffix}` : name);
-  }
+  // まとめて並べて引く（1人ずつ待たない）
+  const names = await Promise.all(listed.map((p) => memberLabel(store, p.userId)));
+  const lines = listed.map((p, i) => (p.suffix ? `${names[i]} ── ${p.suffix}` : names[i]));
   if (people.length > listed.length) lines.push(`ほか${people.length - listed.length}人`);
   return lines;
 }

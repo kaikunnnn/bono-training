@@ -83,6 +83,11 @@ export interface MailDeps {
    * 人数だけ出す（count）より上では書き出さない
    */
   consultWebhookConfigured: boolean;
+  /**
+   * カイクンの DM（SLACK_OWNER_DM_WEBHOOK_URL）が入っているか（327-J）。
+   * 入っていなければ名前を引かない（運用チャンネルには名前を出さないので、引いても捨てるだけ）
+   */
+  ownerReportNames?: boolean;
 }
 
 /** 全体と種類ごとのスイッチのうち、弱いほう（off < count < owner < all） */
@@ -173,7 +178,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
         cancel_scheduled: count.cancelScheduled,
       },
       note: blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
-      people: await selectionPeople(store, selection, "送るとしたら"),
+      people: await selectionPeople(deps, selection, "送るとしたら"),
     });
     logEvent("counted", { campaignId: campaign.id, willSend: count.willSend });
     return { outcome: "counted", count };
@@ -221,7 +226,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
   await deps.notifyOps({
     title: `全員に送る準備をしました（${campaign.label}）`,
     counts: { queued: inserted, ...prefixKeys("excluded_", count.excluded) },
-    people: await selectionPeople(store, selection, "送る"),
+    people: await selectionPeople(deps, selection, "送る"),
   });
   logEvent("enqueued_all", { campaignId: campaign.id, inserted });
   return { outcome: "enqueued", audience: "all", inserted, count };
@@ -319,8 +324,9 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   );
 
   if (mode === "count") {
-    // 今日が送る日の人がいなければ黙る（327-J。止めた・失敗の知らせは別に出る）
-    if (count.candidates === 0) {
+    // 今日が送る日の人がいなければ黙る（327-J。注意書きがある日は出す。止めた・失敗の知らせは別に出る）
+    const slackWarning = Object.keys(slackLines).some((k) => k === "slack_not_configured" || k === "slack_unavailable");
+    if (count.candidates === 0 && testEmailPrefixes.length > 0 && !slackWarning) {
       logEvent("counted", { campaignId: campaign.id, willSend: 0 });
       return { outcome: "counted", count };
     }
@@ -336,7 +342,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
         blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
         testEmailPrefixes.length === 0 ? "テスト用アカウントの設定（test_email_prefixes）が空なので、全員に送る前に入れてください。" : "",
       ].join(""),
-      people: await selectionPeople(store, selection, "送るとしたら"),
+      people: await selectionPeople(deps, selection, "送るとしたら"),
     });
     logEvent("counted", { campaignId: campaign.id, willSend: count.willSend });
     return { outcome: "counted", count };
@@ -355,7 +361,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
     await deps.notifyOps({
       title: `今日の対象を送る準備をしました（${campaign.label}）`,
       counts: { queued: inserted, ...prefixKeys("excluded_", count.excluded), ...slackLines },
-      people: await selectionPeople(store, selection, "送る"),
+      people: await selectionPeople(deps, selection, "送る"),
     });
   }
   logEvent("enqueued_standing", { campaignId: campaign.id, inserted });
@@ -375,10 +381,12 @@ export function countedTitle(label: string): string {
 
 /** カイクンの DM に出す「送る（送るとしたら）」「送らない」の名前（327-J） */
 async function selectionPeople(
-  store: MailStore,
+  deps: Pick<MailDeps, "store" | "ownerReportNames">,
   selection: { included: { userId: string }[]; excludedUsers?: { userId: string; reason: string }[] },
   includedHeading: string,
-): Promise<MailOpsPeople[]> {
+): Promise<MailOpsPeople[] | undefined> {
+  if (!deps.ownerReportNames) return undefined;
+  const { store } = deps;
   return [
     { heading: includedHeading, lines: await peopleLines(store, selection.included.map((c) => ({ userId: c.userId }))) },
     {
@@ -610,10 +618,9 @@ export async function processDelivery(
   }
   if (!row) return "not_claimed";
   const ctx: Ctx = { deps, row, token, status: "processing" };
+  let outcome: DeliveryOutcome;
   try {
-    const outcome = await runDelivery(ctx);
-    onDone?.(row, outcome);
-    return outcome;
+    outcome = await runDelivery(ctx);
   } catch (error) {
     onDone?.(row, "error");
     // processing のままなら確保の期限切れ後に拾い直す。sending なら次の回で needs_review にする
@@ -623,6 +630,9 @@ export async function processDelivery(
     );
     return "error";
   }
+  // try の外で知らせる（受け取り側が投げても、送れた結果を「エラー」に変えない）
+  onDone?.(row, outcome);
+  return outcome;
 }
 
 export interface BatchResult {
@@ -691,7 +701,7 @@ export async function runSendBatch(
     await deps.notifyOps({
       title: problems ? "送信の結果（確認が必要なものがあります）" : "送信の結果",
       counts,
-      people: await sendResultPeople(store, done),
+      people: await sendResultPeople(deps, done),
     });
   }
   return { staleSending, processed, outcomes };
@@ -704,9 +714,11 @@ const RESULT_GROUPS: { heading: string; outcomes: readonly DeliveryOutcome[] }[]
 
 /** 送信の結果に出す名前（327-J）。「送った」「確認が必要」だけ（待ち・見直しで外れた人は件数だけ） */
 async function sendResultPeople(
-  store: MailStore,
+  deps: Pick<MailDeps, "store" | "ownerReportNames">,
   done: readonly { row: DeliveryRow; outcome: DeliveryOutcome }[],
-): Promise<MailOpsPeople[]> {
+): Promise<MailOpsPeople[] | undefined> {
+  if (!deps.ownerReportNames) return undefined;
+  const { store } = deps;
   const labels = new Map<string, string>();
   const labelOf = async (campaignId: string) => {
     if (!labels.has(campaignId)) {

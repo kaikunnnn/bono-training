@@ -24,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { siteUrl } from "@/lib/slack-member-sync/messages/common";
 import type { LessonIndex } from "./learned";
 import { loadLessonIndexFromSanity } from "./lesson-index-source";
-import { notifyMailOps } from "./ops-alert";
+import { notifyMailOps, ownerDmWebhookUrl } from "./ops-alert";
 import type { MailDeps } from "./process";
 import { createResendMailClient } from "./resend-client";
 import { createMailStoreFromEnv, type SupabaseMailStore } from "./store";
@@ -99,5 +99,6 @@ export function createMailDeps(store: SupabaseMailStore | null = getMailStore())
     loadLessonIndex,
     slackDm: createSlackDmDeps(),
     consultWebhookConfigured: (process.env.CALCOM_WEBHOOK_SECRET ?? "").length > 0,
+    ownerReportNames: ownerDmWebhookUrl() !== null,
   };
 }
