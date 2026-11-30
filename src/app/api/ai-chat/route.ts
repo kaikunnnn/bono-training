@@ -9,6 +9,16 @@ export const runtime = "nodejs";
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || "" });
 
+// 使うモデル。Groq はモデルを予告して提供終了することがある（例: llama-3.3-70b-versatile は
+// 2026-08-16 に終了し、以降このチャットは 404 で止まっていた）。次に終了したときに
+// コードを変えずに差し替えられるよう、環境変数 GROQ_MODEL で上書きできるようにする。
+// 既定は Groq で使える OpenAI のモデルのうち一番安い gpt-oss-20b。
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+// reasoning_effort は考えるモデル（gpt-oss）だけが受け付ける。他のモデルに送ると 400 になるので付け分ける。
+const IS_REASONING_MODEL = GROQ_MODEL.startsWith("openai/gpt-oss");
+// 答えの上限。gpt-oss は「考える」分も含めて数えるため、旧モデル時代の 1024 より大きくする。
+const MAX_TOKENS = 2048;
+
 // Supabase（認証・レート制限のカウント用）。questions/submit と同じ env を使う。
 const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -92,6 +102,13 @@ interface SanityRoadmap {
   estimatedDuration?: string;
 }
 
+/**
+ * タイトルの半角 | を全角 ｜ にする。
+ * gpt-oss は比較の答えで表（| 区切り）をよく使う。タイトルに半角 | が残っていると
+ * 表のセルが途中で割れ、リンクも壊れるため、AI に渡す前に置き換えておく。
+ */
+const safeTitle = (s: string): string => s.replace(/\|/g, "｜");
+
 /** 文字列を最大 N 文字に切り詰め */
 const truncate = (s: string | undefined, max: number): string =>
   s && s.length > max ? s.slice(0, max) + "…" : s || "";
@@ -106,7 +123,7 @@ function buildContextText(
   lines.push("## ロードマップ（学習パス）");
   for (const r of roadmaps) {
     lines.push(
-      `- [${r.title}](/roadmaps/${r.slug}): ${truncate(r.description, 80)}${
+      `- [${safeTitle(r.title)}](/roadmaps/${r.slug}): ${truncate(r.description, 80)}${
         r.estimatedDuration ? ` (目安: ${r.estimatedDuration})` : ""
       }`
     );
@@ -115,14 +132,14 @@ function buildContextText(
   lines.push("\n## レッスン（コース）");
   for (const l of lessons) {
     const premium = l.isPremium ? " [有料]" : "";
-    lines.push(`### [${l.title}](/lessons/${l.slug})${premium}`);
+    lines.push(`### [${safeTitle(l.title)}](/lessons/${l.slug})${premium}`);
     if (l.description) lines.push(`概要: ${truncate(l.description, 120)}`);
     if (l.category) lines.push(`カテゴリ: ${l.category}`);
 
     // Quest はタイトルのみ簡潔に列挙（article 展開は payload 削減のためスキップ）
     if (l.quests?.length) {
       const questLine = l.quests
-        .map((q) => `Q${q.questNumber || ""}:${q.title}`)
+        .map((q) => `Q${q.questNumber || ""}:${safeTitle(q.title)}`)
         .join(" / ");
       lines.push(`  Quests: ${questLine}`);
     }
@@ -140,7 +157,7 @@ function buildContextText(
     const premium = g.isPremium ? " [有料]" : "";
     const cat = g.category ? ` [${categoryLabel[g.category] ?? g.category}]` : "";
     lines.push(
-      `- [${g.title}](/guide/${g.slug})${premium}${cat}: ${truncate(g.description, 80)}`
+      `- [${safeTitle(g.title)}](/guide/${g.slug})${premium}${cat}: ${truncate(g.description, 80)}`
     );
   }
 
@@ -277,10 +294,13 @@ export async function POST(req: NextRequest) {
     ];
 
     const stream = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
+      model: GROQ_MODEL,
       messages: groqMessages,
       stream: true,
-      max_tokens: 1024,
+      // gpt-oss は答える前に「考える」文を出し、その分も max_tokens に含まれる。
+      // low にして考える量を抑え、答えの本文が途中で切れないよう上限に余裕を持たせる。
+      ...(IS_REASONING_MODEL ? { reasoning_effort: "low" as const } : {}),
+      max_tokens: MAX_TOKENS,
     });
 
     const encoder = new TextEncoder();
