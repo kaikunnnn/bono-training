@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { OG_DEFAULTS } from "@/lib/seo-metadata";
+import { DEFAULT_OG_IMAGE, OG_DEFAULTS } from "@/lib/seo-metadata";
 import { Suspense } from "react";
 import AchievementHighlightSection from "@/components/top/home/AchievementHighlightSection";
 import { getAchievementGroups } from "@/lib/sanity";
@@ -36,11 +36,16 @@ export const metadata: Metadata = {
     title: "料金プラン | BONO",
     description:
       "BONOの料金プラン。すべてのレッスンと記事にアクセスして、UIUXデザインのスキルを効率的に身につけよう。",
+    // openGraph を自前で定義すると root の既定 OGP 画像が消えるため明示する
+    // （Notion・Slack などのリンクカードで画像が出なかった）。
+    images: [{ url: DEFAULT_OG_IMAGE, width: 1200, height: 630 }],
   },
   twitter: {
+    card: "summary_large_image",
     title: "料金プラン | BONO",
     description:
       "BONOの料金プラン。すべてのレッスンと記事にアクセスして、UIUXデザインのスキルを効率的に身につけよう。",
+    images: [DEFAULT_OG_IMAGE],
   },
   alternates: { canonical: "/subscription" },
 };
