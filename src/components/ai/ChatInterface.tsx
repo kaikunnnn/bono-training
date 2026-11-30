@@ -23,7 +23,7 @@ interface ChatInterfaceProps {
 const ChatInterface = ({ initialInput }: ChatInterfaceProps) => {
   const { messages, isLoading, error, sendMessage, clearMessages } = useAIChat();
   const [input, setInput] = useState('');
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const emptyTextareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomTextareaRef = useRef<HTMLTextAreaElement>(null);
   const isEmpty = messages.length === 0;
@@ -37,9 +37,12 @@ const ChatInterface = ({ initialInput }: ChatInterfaceProps) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialInput]);
 
-  // 新しいメッセージが来たら末尾にスクロール
+  // 新しいメッセージが来たら、メッセージ欄の中だけを末尾までスクロールする。
+  // scrollIntoView はページ全体も動かしてしまい、「探す」見出しとタブが画面の外へ押し出されるので使わない。
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [messages]);
 
   // textareaの高さを自動調整（active な側だけ動かす）
@@ -143,7 +146,7 @@ const ChatInterface = ({ initialInput }: ChatInterfaceProps) => {
       ) : (
         <>
           {/* メッセージエリア */}
-          <div className="flex-1 overflow-y-auto px-4 py-6">
+          <div ref={messagesScrollRef} className="flex-1 overflow-y-auto px-4 py-6">
             <div className="max-w-2xl mx-auto space-y-6">
               {messages.map((message) => (
                 <ChatMessage key={message.id} message={message} />
@@ -164,7 +167,6 @@ const ChatInterface = ({ initialInput }: ChatInterfaceProps) => {
                   </a>
                 </div>
               )}
-              <div ref={messagesEndRef} />
             </div>
           </div>
 

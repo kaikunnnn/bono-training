@@ -61,7 +61,7 @@ const SearchTabs: React.FC<SearchTabsProps> = ({
       ref={listRef}
       role="tablist"
       className={cn(
-        "relative flex items-center gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-gray-200)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        "relative flex items-center gap-0 sm:gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-gray-200)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         className
       )}
     >
@@ -74,7 +74,7 @@ const SearchTabs: React.FC<SearchTabsProps> = ({
             aria-selected={isActive}
             onClick={() => onTabChange(t.id)}
             className={cn(
-              "relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 sm:px-4 pt-2 pb-[10px] text-sm font-medium tracking-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "relative inline-flex shrink-0 items-center gap-1 sm:gap-1.5 whitespace-nowrap px-2 sm:px-4 pt-2 pb-[10px] text-sm font-medium tracking-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               isActive
                 ? "text-black"
                 : "text-gray-500 hover:text-gray-900"
