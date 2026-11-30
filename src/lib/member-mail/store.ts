@@ -624,6 +624,16 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       return typeof email === "string" && email.includes("@") ? email : null;
     },
 
+    async getMemberLabel(userId) {
+      const { data, error } = await client.auth.admin.getUserById(userId);
+      if (error) return null; // 名前が取れなくても止めない（呼び出し側で「名前不明」）
+      const meta = (data?.user?.user_metadata ?? {}) as Record<string, unknown>;
+      for (const v of [meta.display_name, meta.name, data?.user?.email]) {
+        if (typeof v === "string" && v.trim()) return v.trim();
+      }
+      return null;
+    },
+
     // ----- 配信停止 -----
     async unsubscribe(userId, categories, method: UnsubscribeMethod, at) {
       const stopped = new Set(await this.listStoppedCategories(userId));

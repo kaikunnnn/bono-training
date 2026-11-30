@@ -1,11 +1,24 @@
 import "server-only";
+import { reasonLabel } from "./member-labels";
 
 /**
- * 会員メール（#264）の運用通知。件数と理由コードだけを送る（名前・アドレス・本文は出さない）。
+ * 会員メール（#264）の運用通知（327-J で、カイクンの DM に名前つきで出す形にした）。
  *
- * 宛先は SLACK_OPS_WEBHOOK_URL のみ。未設定なら送らない。
+ * 宛先:
+ *   1. SLACK_OWNER_DM_WEBHOOK_URL（カイクンの DM。毎朝の健康チェックと同じ置き場）… 名前つき（people）で出す
+ *   2. 1 が未設定・送れなかったとき SLACK_OPS_WEBHOOK_URL … 名前（people）を落として、件数だけ出す
+ *      （止めた・失敗の知らせを消さないため。名前は DM 以外に出さない）
  * ★メンバー向けの SLACK_WEBHOOK_URL には絶対にフォールバックしない（質問chへの誤爆防止）。
+ * ★ログ（console）には名前・アドレスを出さない（件数だけ）。
+ * ★呼び出し側（Resend の webhook など）が try で囲んでいないので、この関数は例外を投げない。
  */
+
+export interface MailOpsPeople {
+  /** 見出し（固定文言。例: 「送るとしたら」） */
+  heading: string;
+  /** 1人1行（名前・理由など）。DM にだけ出す */
+  lines: string[];
+}
 
 export interface MailOpsAlert {
   /** 見出し（固定文言） */
@@ -14,29 +27,89 @@ export interface MailOpsAlert {
   counts: Record<string, number>;
   /** 補足（固定文言のみ。個人情報を入れない） */
   note?: string;
+  /** 誰に送った・送らなかったか（名前入り）。カイクンの DM にだけ出す */
+  people?: MailOpsPeople[];
 }
 
 export type NotifyMailOps = (alert: MailOpsAlert) => Promise<void>;
 
-export const notifyMailOps: NotifyMailOps = async (alert) => {
-  const webhookUrl = process.env.SLACK_OPS_WEBHOOK_URL;
-  const entries = Object.entries(alert.counts).filter(([, n]) => Number.isFinite(n));
-  if (entries.length === 0) return;
-  if (!webhookUrl) {
-    console.warn("[member-mail] SLACK_OPS_WEBHOOK_URL not configured, skipping ops alert", alert.counts);
-    return;
+/** 件数のキー → 普通の言葉（無いキーはそのまま出す） */
+const COUNT_LABELS: Record<string, string> = {
+  candidates: "今日が送る日の人",
+  will_send: "送る（送るとしたら）",
+  queued: "送る準備をした",
+  cancel_scheduled: "うち解約予定の人",
+  sent: "送った",
+  skipped: "送らなかった（直前の見直し）",
+  needs_review: "送れたか分からない（確認が必要）",
+  failed: "送れなかった",
+  failed_stop: "送れなかった（設定の誤りで止めた）",
+  throttled: "送る速さ・1日の上限で待ち",
+  blocked: "文面が承認されていない",
+  error: "途中でエラー",
+  paused: "スイッチが下がっていて待ち",
+  not_claimed: "ほかの実行が処理中",
+  not_configured: "送る設定がまだ",
+  slack_candidates: "Slack の DM: 今日が送る日の人",
+  slack_will_send: "Slack の DM: 送るとしたら",
+  slack_not_configured: "Slack の DM: 送る設定がまだ",
+  slack_unavailable: "Slack の DM: 人数を読めなかった",
+};
+
+function countLabel(key: string): string {
+  if (COUNT_LABELS[key]) return COUNT_LABELS[key];
+  if (key.startsWith("excluded_")) return `送らない: ${reasonLabel(key.slice("excluded_".length))}`;
+  return reasonLabel(key);
+}
+
+/** 通知の文面を作る（純粋関数）。withPeople が false なら名前の欄を出さない */
+export function renderMailOpsText(alert: MailOpsAlert, opts: { withPeople: boolean }): string {
+  const lines = Object.entries(alert.counts)
+    .filter(([, n]) => Number.isFinite(n) && n !== 0)
+    .map(([key, n]) => `• ${countLabel(key)}: ${n}人`);
+  const parts = [`:email: *会員メール* ── ${alert.title}`];
+  if (lines.length > 0) parts.push(lines.join("\n"));
+  if (opts.withPeople) {
+    for (const p of alert.people ?? []) {
+      if (p.lines.length === 0) continue;
+      parts.push(`*${p.heading}*\n${p.lines.map((l) => `・${l}`).join("\n")}`);
+    }
   }
-  const lines = entries.map(([key, n]) => `• ${key}: ${n}`).join("\n");
-  const text = `:email: 会員メール（#264）${alert.title}\n${lines}${alert.note ? `\n${alert.note}` : ""}`;
+  if (alert.note) parts.push(alert.note);
+  return parts.join("\n\n");
+}
+
+async function post(url: string, text: string): Promise<boolean> {
   try {
-    await fetch(webhookUrl, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
       // 応答が無くても cron の実行時間（60秒）を食いつぶさないように
       signal: AbortSignal.timeout(5_000),
     });
+    return res.ok;
   } catch (error) {
     console.error("[member-mail] failed to send ops alert:", error instanceof Error ? error.message : "unknown");
+    return false;
+  }
+}
+
+export const notifyMailOps: NotifyMailOps = async (alert) => {
+  try {
+    const hasCounts = Object.values(alert.counts).some((n) => Number.isFinite(n));
+    if (!hasCounts) return;
+    const ownerDm = process.env.SLACK_OWNER_DM_WEBHOOK_URL;
+    if (ownerDm && (await post(ownerDm, renderMailOpsText(alert, { withPeople: true })))) return;
+
+    const ops = process.env.SLACK_OPS_WEBHOOK_URL;
+    if (!ops) {
+      console.warn("[member-mail] no Slack webhook configured, skipping ops alert", alert.counts);
+      return;
+    }
+    const note = ownerDm ? "（カイクンの DM に送れなかったため、名前を外してこちらに出しています）" : "";
+    await post(ops, renderMailOpsText({ ...alert, note: [alert.note, note].filter(Boolean).join("") }, { withPeople: false }));
+  } catch {
+    console.error("[member-mail] ops alert failed");
   }
 };

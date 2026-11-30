@@ -279,6 +279,11 @@ export interface MailStore {
 
   /** 送る直前にだけ使う。アドレスは記録・ログに残さない */
   getEmailAddress(userId: string): Promise<string | null>;
+  /**
+   * カイクンの DM の報告に出す名前（327-J。display_name → name → メールアドレス）。
+   * 通知の people にだけ使う（記録・ログに残さない）。無い実装は「名前不明」になる
+   */
+  getMemberLabel?(userId: string): Promise<string | null>;
 }
 
 /** 配信停止の画面・ワンクリック・webhook が使う永続化 */

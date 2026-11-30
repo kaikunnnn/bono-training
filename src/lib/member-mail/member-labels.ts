@@ -1,0 +1,68 @@
+/**
+ * カイクンの DM に出す「誰に」の名前（327-J）。
+ *
+ * - 名前は auth の user_metadata（display_name → name）、無ければメールアドレス
+ * - 名前は会員が自由に書けるので、Slack で効く記号を無害化する（< > & はエスケープ、@ は全角に）
+ * - 名前が取れなくても選ぶ・送る処理は止めない（「名前不明」にする）
+ * - 多い号のために、問い合わせる前に上限で打ち切る（残りは「ほかN人」）
+ * ★ここで作った文字列は通知の people にだけ入れる（ログ・記録・保存する人数には入れない）
+ */
+import type { MailStore } from "./types";
+
+/** 送らなかった理由のコード → 普通の言葉 */
+export const REASON_LABELS: Record<string, string> = {
+  suppressed: "メールが届かないアドレス",
+  unsubscribed: "メールを止めている",
+  weekly_cap: "今週もう送った",
+  cancel_scheduled: "解約予定",
+  test_account: "テスト用アカウント",
+  learned: "もう学び始めている",
+  not_learned: "まだ学び始めていない",
+  learned_recently: "最近学んでいる",
+  standing_cap: "最近ほかの案内を送った",
+  consult_booked: "30分相談を予約済み",
+  not_due: "送る日を過ぎた",
+  not_eligible: "会員でなくなった",
+  no_email: "アドレスが無い",
+};
+
+export function reasonLabel(code: string): string {
+  return REASON_LABELS[code] ?? code;
+}
+
+export const MAX_LISTED_PEOPLE = 30;
+const MAX_LABEL_LENGTH = 40;
+
+export function sanitizeLabel(raw: string): string {
+  const oneLine = raw.replace(/[\r\n\t]+/g, " ").trim();
+  const cut = oneLine.length > MAX_LABEL_LENGTH ? `${oneLine.slice(0, MAX_LABEL_LENGTH)}…` : oneLine;
+  return cut.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/@/g, "＠");
+}
+
+/** 1人分の名前。取れなければ「名前不明」 */
+export async function memberLabel(store: Pick<MailStore, "getMemberLabel">, userId: string): Promise<string> {
+  try {
+    const raw = store.getMemberLabel ? await store.getMemberLabel(userId) : null;
+    return raw && raw.trim() ? sanitizeLabel(raw) : "名前不明";
+  } catch {
+    return "名前不明";
+  }
+}
+
+/**
+ * 複数人の行を作る。suffix は名前のうしろに付ける言葉（理由など。固定文言）。
+ * 上限を超えた分は名前を引かずに「ほかN人」
+ */
+export async function peopleLines(
+  store: Pick<MailStore, "getMemberLabel">,
+  people: readonly { userId: string; suffix?: string }[],
+): Promise<string[]> {
+  const listed = people.slice(0, MAX_LISTED_PEOPLE);
+  const lines: string[] = [];
+  for (const p of listed) {
+    const name = await memberLabel(store, p.userId);
+    lines.push(p.suffix ? `${name} ── ${p.suffix}` : name);
+  }
+  if (people.length > listed.length) lines.push(`ほか${people.length - listed.length}人`);
+  return lines;
+}

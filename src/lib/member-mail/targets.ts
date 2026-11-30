@@ -474,6 +474,8 @@ export interface TargetSelection {
   included: MemberCandidate[];
   excluded: Record<string, number>;
   candidates: number;
+  /** 外した人と理由（327-J。カイクンの DM の報告にだけ使う。保存する人数・ログには入れない） */
+  excludedUsers?: { userId: string; reason: string }[];
 }
 
 /** 候補に除外条件を当てる（純粋関数） */
@@ -484,6 +486,7 @@ export function applyExclusions(
 ): TargetSelection {
   const included: MemberCandidate[] = [];
   const excluded: Record<string, number> = {};
+  const excludedUsers: { userId: string; reason: string }[] = [];
   const seen = new Set<string>();
   for (const c of candidates) {
     if (seen.has(c.userId)) continue; // 同じ人を2回数えない
@@ -492,11 +495,12 @@ export function applyExclusions(
     if (hit) {
       const reason = hit.reasonOf ? hit.reasonOf(c, ctx) : hit.reason;
       excluded[reason] = (excluded[reason] ?? 0) + 1;
+      excludedUsers.push({ userId: c.userId, reason });
     } else {
       included.push(c);
     }
   }
-  return { included, excluded, candidates: seen.size };
+  return { included, excluded, candidates: seen.size, excludedUsers };
 }
 
 /** 対象を選ぶ（DB から候補と除外の材料を読み、除外条件を当てる） */
