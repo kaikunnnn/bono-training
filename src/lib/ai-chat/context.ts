@@ -45,7 +45,18 @@ const QUEST_TITLE_MAX = 14;
 /** 1レッスンに並べる Quest の数の上限。それ以上は「他N」とだけ書く */
 const QUESTS_PER_LESSON_MAX = 6;
 /** ガイドのタイトルの上限。SEO 用の長い副題は答えに要らない（リンク先 URL は正しいまま） */
-const GUIDE_TITLE_MAX = 40;
+const GUIDE_TITLE_MAX = 45;
+/**
+ * ガイドのタイトルを短くする。SEO 用の副題（｜ や — の後ろ）を落とし、それでも長ければ切る。
+ * AI が答えのリンク文字にそのまま使うので「…」は付けない（途中で切れた見た目にしない）。
+ */
+export function shortGuideTitle(title: string): string {
+  const t = safeTitle(title).trim();
+  const main = t.split(/\s*[｜—。]\s*|\s+-\s+/)[0];
+  const base = main.length >= 8 ? main : t;
+  return base.length > GUIDE_TITLE_MAX ? base.slice(0, GUIDE_TITLE_MAX) : base;
+}
+
 /** 中身を表さない仮の Quest 名（一覧に入れても答えの役に立たない） */
 const PLACEHOLDER_QUEST_TITLES = new Set(["コンテンツ"]);
 
@@ -84,7 +95,7 @@ export function buildContextText(
   lines.push("", "## ガイド（読み物）");
   for (const g of guides) {
     const premium = g.isPremium ? "[有料]" : "";
-    lines.push(`- [${truncate(safeTitle(g.title), GUIDE_TITLE_MAX)}](/guide/${g.slug})${premium}`);
+    lines.push(`- [${shortGuideTitle(g.title)}](/guide/${g.slug})${premium}`);
   }
 
   return lines.join("\n");
