@@ -287,7 +287,7 @@ describe("誰に送るか", () => {
     const alerts: Alert[] = [];
     await morningRun(store, new FakeMail(), slackDm, { alerts });
     expect(slack.infoCalls).toHaveLength(0);
-    const counted = alerts.find((a) => a.title.startsWith("人数だけ出しました"));
+    const counted = alerts.find((a) => a.title.includes("今日は誰にも送っていません"));
     expect(counted?.counts).toMatchObject({ will_send: 3, slack_candidates: 2, slack_will_send: 1 });
   });
 
@@ -296,7 +296,7 @@ describe("誰に送るか", () => {
     store.kindModes.signup = "count";
     const alerts: Alert[] = [];
     await morningRun(store, new FakeMail(), slackDm, { alerts });
-    const counted = alerts.find((a) => a.title.startsWith("人数だけ出しました"));
+    const counted = alerts.find((a) => a.title.includes("今日は誰にも送っていません"));
     expect(counted?.counts).not.toHaveProperty("slack_candidates");
   });
 

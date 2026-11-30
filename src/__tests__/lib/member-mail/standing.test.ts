@@ -420,7 +420,7 @@ describe("スイッチ・安全策", () => {
     expect(first.results[0]).toMatchObject({ outcome: "counted", count: { willSend: 1, excluded: { learned: 1 } } });
     const second = await morningRun(store, mail, new Date(jstMorning("2026-11-25").getTime() + 3600_000), alerts);
     expect(second.results[0]).toEqual({ outcome: "already_counted" });
-    expect(alerts.filter((a) => a.title.startsWith("人数だけ出しました"))).toHaveLength(1);
+    expect(alerts.filter((a) => a.title.includes("今日は誰にも送っていません"))).toHaveLength(1);
     expect(JSON.stringify(alerts)).not.toContain(uid(1));
     expect(store.deliveries).toHaveLength(0);
     expect(mail.sent).toHaveLength(0);
