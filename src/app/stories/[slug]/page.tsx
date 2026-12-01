@@ -23,25 +23,25 @@ import {
   storyPromoHeading,
 } from "@/lib/guide-roadmap-map";
 import { getPromoRoadmaps } from "@/lib/guide-promo-data";
+import {
+  buildVimeoEmbedUrl,
+  buildYouTubeEmbedUrl,
+  parsePlayableVideo,
+} from "@/lib/video/parse-video-url";
 
 /**
- * 動画URLから iframe embed URL を構築
- * - Vimeo private (例: https://vimeo.com/123/abc?share=copy)
+ * 動画URLから iframe embed URL を構築（読み取りは src/lib/video に1本化）
+ * - Vimeo 限定公開 (例: https://vimeo.com/123/abc?share=copy)
  *   → https://player.vimeo.com/video/123?h=abc
  * - YouTube
  *   → https://www.youtube.com/embed/{id}
  */
 function buildEmbedUrl(url: string): string | null {
-  const vimeo = url.match(/vimeo\.com\/(\d+)(?:\/([a-f0-9]+))?/);
-  if (vimeo) {
-    const [, id, hash] = vimeo;
-    return hash
-      ? `https://player.vimeo.com/video/${id}?h=${hash}`
-      : `https://player.vimeo.com/video/${id}`;
-  }
-  const yt = url.match(/(?:youtu\.be\/|youtube\.com\/watch\?v=)([\w-]+)/);
-  if (yt) return `https://www.youtube.com/embed/${yt[1]}`;
-  return null;
+  const video = parsePlayableVideo(url);
+  if (!video) return null;
+  return video.platform === "vimeo"
+    ? buildVimeoEmbedUrl(video)
+    : buildYouTubeEmbedUrl(video);
 }
 import {
   getStoryBySlug,

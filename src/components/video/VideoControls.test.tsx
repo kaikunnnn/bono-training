@@ -17,6 +17,7 @@ const state: VimeoPlayerState = {
   activeTextTrack: null,
   chapters: [],
   currentChapter: null,
+  loadError: null,
 };
 
 function setup(playerState: VimeoPlayerState = state) {
