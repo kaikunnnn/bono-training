@@ -1,30 +1,31 @@
 /**
- * 新着・イベントのお知らせ（#366 スライス2）の下書きを1つだけ登録する。
+ * 新着・イベントのお知らせ（#366 スライス2）の下書きファイルを検査し、登録する。
  *
- * 実行:
- *   npx tsx scripts/news-mail/register-draft.ts <下書き.md> --dry-run          # 検査と表示だけ（DB に触れない）
- *   ローカル:  SUPABASE_URL=http://127.0.0.1:54321 SUPABASE_SERVICE_ROLE_KEY=... npx tsx scripts/news-mail/register-draft.ts <下書き.md>
- *   本番（オーナーが ! で）: bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/register-draft.ts <下書き.md> --production'
+ * 運用（2026-12-01 決定）: エージェントには本番の鍵を渡さない。エージェントは文面ファイルを書き、
+ *   `--dry-run` で検査してから、オーナーが `!` で貼るコマンド A（prepare.ts）を出すだけ。
  *
- * - 下書きファイルの書き方は src/lib/news-mail/draft.ts。送る処理と同じ検査（承認以外）を通らなければ登録しない
- * - 本番への書き込みは DB 関数 member_mail_create_news_draft だけ（news の下書きの行を入れるだけ。承認・許可・送る時刻・スイッチには触れない）
- * - news の下書き（承認か許可がまだで、書き出し前）がすでにあれば作らず、その文面を表示する
- * - 承認・許可・オーナーへの実物はこのスクリプトでしない。オーナーが `!` で貼るコマンドを出す
- * 出力に会員の個人情報は出ない（文面とコマンドだけ）。
+ *   npx tsx scripts/news-mail/register-draft.ts <下書き.md> --dry-run   # 検査と表示・コマンド A を出す（DB に触れない・鍵が要らない）
+ *   npx tsx scripts/news-mail/register-draft.ts <下書き.md> [--replace] # 登録だけ（ローカルの確認用。本番は --production が要る）
+ *
+ * - 下書きファイルの書き方は src/lib/news-mail/draft.ts。送る処理と同じ検査（承認以外）を通らなければ止まる（終了コード 2）
+ * - news の下書きがすでにあって文面が違うとき: --replace なら上書き（版が上がり承認・許可が外れる）。
+ *   無ければ既存の件名を出して終了コード 3 で止まり、コマンドは出さない
+ * 出力に会員の個人情報は出ない。
  */
 import { readFileSync } from "node:fs";
-import { SITE_ORIGIN } from "../../src/lib/news-mail/collect";
-import { defaultLabel, draftBlockReason, nextMondayEightJst, ownerCommands, parseDraftFile } from "../../src/lib/news-mail/draft";
+import { resolve } from "node:path";
+import { commandA, defaultLabel, draftBlockReason, nextMondayEightJst, parseDraftFile } from "../../src/lib/news-mail/draft";
+import { registerDraft } from "./draft-db";
 import { supabaseFromEnv } from "./supabase-env";
 
 const argv = process.argv.slice(2);
 const file = argv.find((a) => !a.startsWith("--"));
 const dryRun = argv.includes("--dry-run");
+const replace = argv.includes("--replace");
 
 async function main() {
   if (!file) throw new Error("下書きのファイルを渡してください");
-  const now = new Date();
-  const sendAt = nextMondayEightJst(now);
+  const sendAt = nextMondayEightJst(new Date());
   const draft = parseDraftFile(readFileSync(file, "utf8"), defaultLabel(sendAt));
   const block = draftBlockReason(draft);
   console.log(`件名: ${draft.subject}`);
@@ -37,58 +38,24 @@ async function main() {
   }
   console.log("\n検査: 通りました（承認以外は送れる状態）。");
   if (dryRun) {
-    console.log("--dry-run なので登録しません。");
+    console.log(`--dry-run なので登録しません。
+── オーナーが実行するコマンド A（登録 → 見るための承認 → オーナーにだけ実物 → 全員なら何人か）──
+${commandA({ cwd: process.cwd(), draftPath: resolve(file), replace })}
+（前の下書きが残っていて取り替えるときは --replace を付けたものを使う）`);
     return;
   }
 
   const { client, target } = supabaseFromEnv(argv, { required: true });
-  // 呼ぶ前にある news の下書き（作ったか、既存を返されたかを見分けるため）
-  const before = await client!
-    .from("member_mail_campaigns")
-    .select("id")
-    .eq("kind", "news")
-    .is("enqueued_at", null);
-  if (before.error) throw new Error(`今の文面を読めませんでした: ${before.error.code ?? "unknown"}`);
-  const existingIds = new Set((before.data ?? []).map((r) => r.id as string));
-  const { data: id, error } = await client!.rpc("member_mail_create_news_draft", {
-    p_label: draft.label,
-    p_subject: draft.subject,
-    p_preheader: draft.preheader,
-    p_body: draft.body,
-  });
-  if (error) throw new Error(`下書きを登録できませんでした: ${error.code ?? "unknown"} ${error.message ?? ""}`);
-  if (typeof id !== "string") throw new Error("下書きの関数が id を返しませんでした");
-  const { data: row, error: readError } = await client!
-    .from("member_mail_campaigns")
-    .select("id, label, content_version, subject")
-    .eq("id", id)
-    .single();
-  if (readError || !row) throw new Error(`登録した下書きを読めませんでした: ${readError?.code ?? "unknown"}`);
-  const created = !existingIds.has(row.id as string);
-  console.log(
-    created
-      ? `\n登録しました（${target}）: ${row.id} 版 ${row.content_version}`
-      : `\nnews の下書きがすでにあるため、新しく作りませんでした（${target}）: ${row.id}「${row.label}」版 ${row.content_version}`,
-  );
-
-  const cmd = ownerCommands({
-    cwd: process.cwd(),
-    campaignId: row.id as string,
-    contentVersion: Number(row.content_version),
-    sendAt,
-    siteOrigin: SITE_ORIGIN,
-  });
-  console.log(`
-── オーナーが実行すること（上から順に。本番の書き込みはオーナーが ! で） ──
-1. 見るための承認（版 ${row.content_version}。この版の実物をオーナーに送れるようになる。全員にはまだ送らない）
-${cmd.approve}
-   （SQL エディタで行うとき: ${cmd.approveSql}）
-2. オーナーにだけ実物を送る（承認のあと。何度叩いても同じ版は1回だけ。返り値に「全員に送るとしたら何人か」が出る）
-${cmd.preview}
-3. 全員に送る許可（版 ${row.content_version}・送り始め ${sendAt.toISOString()}＝次の月曜 8:00 日本時間。文面を直すと外れる）
-${cmd.release}
-   （SQL エディタで行うとき: ${cmd.releaseSql}）
-   ※ 全員に届くのは、全体と news のスイッチが all のときだけ`);
+  const result = await registerDraft(client!, draft, { replace });
+  if (result.kind === "exists") {
+    console.log(
+      `\nnews の下書きがすでにあります（${target}）: ${result.draft.id}「${result.draft.subject}」版 ${result.draft.contentVersion}\n` +
+        "取り替えるときは --replace を付けて実行し直すか、decide.ts close で見送りにしてください。",
+    );
+    process.exit(3);
+  }
+  const what = { created: "登録しました", replaced: "上書きしました", same: "同じ文面の下書きがすでにあります" }[result.kind];
+  console.log(`\n${what}（${target}）: ${result.draft.id} 版 ${result.draft.contentVersion}`);
 }
 
 main().catch((error) => {

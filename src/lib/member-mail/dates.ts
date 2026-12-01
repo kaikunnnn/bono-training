@@ -28,6 +28,20 @@ export function jstDaysBetween(from: Date, now: Date): number {
   return Math.round((jstDayStart(now).getTime() - jstDayStart(from).getTime()) / DAY_MS);
 }
 
+/**
+ * 次の月曜 8:00（日本時間）。今がちょうど月曜 8:00 以降なら翌週の月曜。
+ * お知らせ（news）の「次の送る枠」＝送り始めの時刻（#366。月曜の朝の実行から書き出して送り始める）
+ */
+export function nextMondayEightJst(now: Date): Date {
+  const shifted = new Date(now.getTime() + JST_OFFSET_MS);
+  const dow = shifted.getUTCDay(); // 0=日
+  const midnight = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  const at = (daysAhead: number) => midnight + daysAhead * DAY_MS + 8 * 60 * 60 * 1000 - JST_OFFSET_MS;
+  let daysAhead = (1 - dow + 7) % 7;
+  if (at(daysAhead) <= now.getTime()) daysAhead += 7;
+  return new Date(at(daysAhead));
+}
+
 /** 日本時間の時（0〜23） */
 export function jstHour(now: Date): number {
   return new Date(now.getTime() + JST_OFFSET_MS).getUTCHours();

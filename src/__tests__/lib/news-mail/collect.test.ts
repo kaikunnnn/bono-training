@@ -317,3 +317,38 @@ describe("送れる量は、前回より後に公開されたまだ載せてい�
     expect(r.enough).toBe(false);
   });
 });
+
+describe("公開日の無い記事を持つレッスン", () => {
+  it("記事の数と公開日の数が合わなければ新しいレッスンに数えず untrusted に出す（公開日のある記事が前回より前なら黙って外す）", () => {
+    const r = collectNews(
+      input({
+        lessons: [
+          { _id: "a", title: "一部の記事に公開日が無い新しめのレッスン", slug: "a", articlePublishedAts: ["2026-11-28T00:00:00Z"], articleTotal: 3 },
+          { _id: "b", title: "一部の記事に公開日が無い古いレッスン", slug: "b", articlePublishedAts: ["2025-01-01T00:00:00Z"], articleTotal: 2 },
+          { _id: "c", title: "全部の記事に公開日がある", slug: "c", articlePublishedAts: ["2026-11-28T00:00:00Z"], articleTotal: 1 },
+        ],
+      }),
+    );
+    expect(r.items.map((i) => i.title)).toEqual(["全部の記事に公開日がある"]);
+    expect(r.untrusted).toEqual([
+      {
+        kind: "lesson",
+        title: "一部の記事に公開日が無い新しめのレッスン",
+        url: "https://www.bo-no.design/lessons/a",
+        reason: "公開日の無い記事がある（記事3本のうち公開日あり1本）",
+      },
+    ]);
+  });
+});
+
+describe("イベントは送り始めの予定の時点で選ぶ", () => {
+  it("今は開催前でも、送り始め（次の月曜 8:00）までに終わるイベントは外す", () => {
+    const sendAt = new Date("2026-12-07T08:00:00+09:00");
+    const events = [
+      event({ _id: "e1", slug: "thu", eventStartAt: "2026-12-04T10:00:00Z" }), // 12/4（金）開催 → 月曜には終わっている
+      event({ _id: "e2", slug: "next-wed", eventStartAt: "2026-12-09T10:00:00Z" }),
+    ];
+    expect(collectNews(input({ events })).items.map((i) => i.url)).toHaveLength(2);
+    expect(collectNews(input({ events, sendAt })).items.map((i) => i.url)).toEqual(["https://www.bo-no.design/events/next-wed"]);
+  });
+});

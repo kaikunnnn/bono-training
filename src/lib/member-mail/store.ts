@@ -82,6 +82,7 @@ function mapCampaign(row: DbRow): Campaign {
     approvedVersion: row.approved_version === null || row.approved_version === undefined ? null : Number(row.approved_version),
     // 列が無い（マイグレーション前）なら null＝全員には送らない（#366）
     releaseVersion: row.release_version === null || row.release_version === undefined ? null : Number(row.release_version),
+    closedAt: toDate(row.closed_at),
     scheduledAt: toDate(row.scheduled_at),
     enqueuedAt: toDate(row.enqueued_at),
     // 列が無い（マイグレーション前）・値が知らないものなら1回分の文面として扱う
@@ -245,7 +246,7 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       //   1回分の文面はすべて拾われない（weekly も含めて送らない側に倒れる）。マイグレーションを先に当てること
       return (data ?? [])
         .map((r) => mapCampaign(r as DbRow))
-        .filter((c) => !c.standingKey && (c.releaseVersion ?? null) !== null);
+        .filter((c) => !c.standingKey && (c.releaseVersion ?? null) !== null && !c.closedAt);
     },
 
     async listStandingCampaigns(now) {
@@ -548,9 +549,10 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       return inserted;
     },
 
-    async listDueDeliveryIds(now, limit, campaignIds) {
+    async listDueDeliveryIds(now, limit, campaignIds, kinds) {
       if (limit <= 0) return [];
       if (campaignIds && campaignIds.length === 0) return [];
+      if (kinds && kinds.length === 0) return [];
       const nowIso = now.toISOString();
       let queuedQuery = client
         .from(DELIVERIES)
@@ -558,6 +560,7 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .eq("status", "queued")
         .lte("next_attempt_at", nowIso);
       if (campaignIds) queuedQuery = queuedQuery.in("campaign_id", campaignIds as string[]);
+      if (kinds) queuedQuery = queuedQuery.in("kind", kinds as string[]);
       const queued = await queuedQuery.order("next_attempt_at", { ascending: true }).limit(limit);
       if (queued.error) fail("due list", queued.error);
       const ids = (queued.data ?? []).map((r) => r.id as string);
@@ -568,6 +571,7 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .eq("status", "processing")
         .lt("locked_until", nowIso);
       if (campaignIds) expiredQuery = expiredQuery.in("campaign_id", campaignIds as string[]);
+      if (kinds) expiredQuery = expiredQuery.in("kind", kinds as string[]);
       const expired = await expiredQuery.limit(limit - ids.length);
       if (expired.error) fail("due list", expired.error);
       return ids.concat((expired.data ?? []).map((r) => r.id as string));

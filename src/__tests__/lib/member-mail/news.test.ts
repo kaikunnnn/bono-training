@@ -2,7 +2,7 @@
 // 新着・イベントのお知らせ（news）と「全員に送る許可」・オーナーにだけ実物を送る口（#366 スライス1）をインメモリで確かめる。
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("server-only", () => ({}));
-import { prepareCampaign, runSendBatch, sendOwnerPreview } from "@/lib/member-mail/process";
+import { lastPickupRun, prepareCampaign, runSendBatch, sendOwnerPreview } from "@/lib/member-mail/process";
 import { ONBOARDING_DAY2_COPY } from "@/lib/member-mail/standing-copy";
 import { CATEGORY_OF_KIND, FROM_OF_KIND, type Campaign } from "@/lib/member-mail/types";
 import { approvedCampaign, FakeMail, makeDeps, member, MemStore, uid } from "./helpers";
@@ -135,8 +135,8 @@ describe("全員に送る許可（release）", () => {
       await prepareCampaign(makeDeps(store, new FakeMail(), alerts), store.campaigns.get("n-1")!);
       const hits = alerts.filter((a) => (a.note ?? "").includes("全員に送る許可がありますが"));
       expect(hits).toHaveLength(1);
-      // 期限（送り始めから7日）を日本時間で出す
-      expect(hits[0].note).toContain("11/16 08:00");
+      // この文面を拾う最後の実行（news は月〜水の 8/9/10 時。翌週の月曜 8:00 は7日の窓のぎりぎりなので数えない）
+      expect(hits[0].note).toContain("最後の実行は 11/11 10:00");
       expect(store.deliveries.filter((d) => d.audience === "all")).toHaveLength(0);
     },
   );
@@ -278,5 +278,43 @@ describe("オーナーにだけ実物を送る口（sendOwnerPreview）", () => 
     });
     expect(JSON.stringify(result)).not.toContain(uid(1));
     expect(store.deliveries.filter((d) => d.audience === "all")).toHaveLength(0);
+  });
+
+  it("全員に送るとしたら何人かは、送り始めの週で数える（今週もう送った人も、送り始めの週なら外さない）", async () => {
+    const { store, campaign } = seed(2);
+    // 今週（11/9 の週）に別のお知らせ系を受け取った人
+    await store.insertDeliveries([
+      { campaignId: "other", userId: uid(1), kind: "weekly", category: "notice", audience: "all", contentVersion: 1 },
+    ]);
+    Object.assign(store.deliveries[0], { status: "sent", sendingAt: new Date("2026-11-08T16:00:00Z") });
+    const result = await sendOwnerPreview(makeDeps(store, new FakeMail()), campaign.id);
+    expect(result).toMatchObject({ wouldSendToAll: { candidates: 2, willSend: 2, excluded: {} } });
+  });
+
+  it("見送りで閉じた文面は、オーナーにも送らない", async () => {
+    const { store, campaign } = seed(1, newsDraft({ closedAt: new Date("2026-11-08T00:00:00Z") }));
+    const mail = new FakeMail();
+    expect(await sendOwnerPreview(makeDeps(store, mail), campaign.id)).toEqual({ outcome: "closed" });
+    expect(mail.sent).toHaveLength(0);
+  });
+});
+
+describe("許可した文面を拾う最後の実行", () => {
+  it("news は月〜水、ほかの種類は月・火の 8/9/10 時（日本時間）。7日の窓の終わりぎりぎりの回は数えない", () => {
+    const mondayEight = new Date("2026-11-09T08:00:00+09:00");
+    expect(lastPickupRun(mondayEight, "news")?.toISOString()).toBe(new Date("2026-11-11T10:00:00+09:00").toISOString());
+    expect(lastPickupRun(mondayEight, "weekly")?.toISOString()).toBe(new Date("2026-11-10T10:00:00+09:00").toISOString());
+    // 水曜の昼に送り始める（許可が遅れた）→ 翌週の月曜〜水曜の回も7日の窓に入る
+    const wedNoon = new Date("2026-11-11T12:00:00+09:00");
+    expect(lastPickupRun(wedNoon, "news")?.toISOString()).toBe(new Date("2026-11-18T10:00:00+09:00").toISOString());
+  });
+
+  it("閉じた文面は全員に送らない（許可の印が残っていても）", async () => {
+    const { store } = seed(2, newsDraft({ releaseVersion: 1, closedAt: new Date("2026-11-08T00:00:00Z") }));
+    expect(await prepareCampaign(makeDeps(store, new FakeMail()), store.campaigns.get("n-1")!)).toEqual({
+      outcome: "blocked",
+      reason: "message_closed",
+    });
+    expect(await store.listDueCampaigns(new Date("2026-11-09T00:00:00Z"))).toEqual([]);
   });
 });

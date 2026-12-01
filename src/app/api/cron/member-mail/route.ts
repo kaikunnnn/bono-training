@@ -7,6 +7,10 @@
 //   （weekly の行が多くて時間・1日の上限を使い切っても、入会2日後の朝の1通を後回しにしない）
 // - 水曜〜日曜は ?only=standing の回（vercel.json。8:00 と、送り残しを救う 9:00）。常設の文面だけを選び、常設の文面の行だけを送る
 //   （週1回のメルマガの残りを平日に送ったり、承認の遅れた号を週の途中に書き出したりしない＝今の weekly の動きを変えない）
+// 水曜の 8:00 / 9:00 / 10:00 は ?only=standing&news=1 の回（#366）。常設の文面に加えて、お知らせ（news）の文面を拾い、
+//   news の行だけを送る（月〜水の3日で送り切るため。weekly の行・号は水曜には扱わない＝今の weekly の動きを変えない）。
+//   1日80通×3日＝240通。課金中の会員 173人（2026-12-01）＋常設の文面（1日数通）を送り切れる（テスト: cron-route.test.ts）。
+//   7日の窓（store.ts の DUE_WINDOW_MS）: 月曜 8:00 に送り始める号は、その週の月〜水のどの回でも拾える
 // 1日の通数は member_mail_settings.daily_limit（既定80）で止まる（264 決定: Resend 無料枠のため2日に分けて送る）。
 // 対象が 上限×2 を超えると火曜に送り切れず、次の月曜の回で残りが送られる。その前に上限の見直しが要る。
 // 既存 cron と同じ型（CRON_SECRET の Bearer 検証・fail-closed / force-dynamic）。
@@ -44,12 +48,15 @@ export async function GET(request: NextRequest) {
   const deps = createMailDeps();
   if (!deps) return NextResponse.json({ skipped: "not_configured" });
   const standingOnly = request.nextUrl.searchParams.get("only") === "standing";
+  // 水曜の回だけ: お知らせ（news）も扱う
+  const withNews = standingOnly && request.nextUrl.searchParams.get("news") === "1";
 
   try {
     const prepared: PreparedItem[] = [];
-    if (!standingOnly) {
+    if (!standingOnly || withNews) {
       const campaigns = await deps.store.listDueCampaigns(deps.now());
       for (const campaign of campaigns) {
+        if (standingOnly && campaign.kind !== "news") continue;
         prepared.push(describe(campaign.id, await prepareCampaign(deps, campaign)));
       }
     }
@@ -64,6 +71,11 @@ export async function GET(request: NextRequest) {
         standing.campaignIds === null
           ? { skippedReason: "standing_unavailable" }
           : await runSendBatch(deps, { timeBudgetMs, campaignIds: standing.campaignIds });
+      // 水曜: 常設の文面のあとに、news の行だけを送る
+      if (withNews) {
+        standingBatch = batch;
+        batch = await runSendBatch(deps, { timeBudgetMs: SEND_BUDGET_MS - (Date.now() - startedAt), kinds: ["news"] });
+      }
     } else {
       // 常設の文面の行を先に送り、残りの時間で weekly などを送る
       if (standing.campaignIds && standing.campaignIds.length > 0) {

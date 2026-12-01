@@ -7,6 +7,9 @@ import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 vi.mock("server-only", () => ({}));
 import { createClient } from "@supabase/supabase-js";
 import { randomUUID } from "crypto";
+import { execFileSync } from "child_process";
+import { readFileSync } from "fs";
+import { join } from "path";
 import { createSupabaseMailStore } from "@/lib/member-mail/store";
 import { prepareCampaign, runSendBatch, type MailDeps } from "@/lib/member-mail/process";
 import { unsubscribeByToken } from "@/lib/member-mail/unsubscribe";
@@ -17,6 +20,8 @@ import { FakeMail, SECRET, SITE, testLessonIndex } from "./helpers";
 const URL = process.env.MEMBER_MAIL_LOCAL_DB_URL ?? "http://127.0.0.1:54321";
 const SERVICE = process.env.MEMBER_MAIL_LOCAL_DB_SERVICE_KEY ?? "";
 const ANON = process.env.MEMBER_MAIL_LOCAL_DB_ANON_KEY ?? "";
+/** マイグレーションの SQL をそのまま流すときの DB コンテナ（埋め戻しの確認に使う） */
+const DB_CONTAINER = process.env.MEMBER_MAIL_LOCAL_DB_CONTAINER ?? "supabase_db_fryogvfhymnpiqwssmuu";
 const ENABLED = SERVICE !== "" && ANON !== "" && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(URL);
 const admin = createClient(URL, SERVICE || "unused", { auth: { persistSession: false } });
 const store = createSupabaseMailStore(admin);
@@ -156,7 +161,9 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     // INSERT では許可できない。許可の前は送り始めの時刻も無い
     expect(data).toMatchObject({ content_version: 1, approved_version: null, release_version: null, scheduled_at: null });
 
-    const at = new Date().toISOString();
+    // 送り始めは今より後（今より前の許可は断られる）
+    const at = new Date(Date.now() + 10 * 60_000).toISOString();
+    const later = new Date(Date.now() + 20 * 60_000);
     // 承認の前は許可できない
     const early = await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: at });
     expect(early.data).toBeNull();
@@ -166,9 +173,9 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     // 見た版と違えば許可しない・送り始めの時刻が無ければ許可しない
     expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at })).data).toBeNull();
     expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: null })).data).toBeNull();
-    // 送り始めが7日以上前なら断る（定期の実行が拾わず、黙って送られないため）
-    const old = new Date(Date.now() - 8 * 86400_000).toISOString();
-    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: old })).data).toBeNull();
+    // 送り始めが今より前なら断る（遅れた許可で黙って送られない・送り切れないのを防ぐ）
+    const past = new Date(Date.now() - 60_000).toISOString();
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: past })).data).toBeNull();
     // 直接 UPDATE では許可を付けられない（関数の中からだけ）
     const direct = await admin.from("member_mail_campaigns").update({ release_version: 1 }).eq("id", newsId);
     expect(direct.error).not.toBeNull();
@@ -177,13 +184,14 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     let c = await store.getCampaign(newsId);
     expect(c).toMatchObject({ contentVersion: 1, approvedVersion: 1, releaseVersion: 1 });
     expect(c?.scheduledAt?.toISOString()).toBe(at);
-    expect((await store.listDueCampaigns(new Date())).map((x) => x.id)).toContain(newsId);
+    expect((await store.listDueCampaigns(later)).map((x) => x.id)).toContain(newsId);
+    expect((await store.listDueCampaigns(new Date())).map((x) => x.id)).not.toContain(newsId); // 送り始めの前
 
     // 文面を直すと承認と許可が外れる（同じ UPDATE で付けても外れる）
     await admin.from("member_mail_campaigns").update({ body: "直した本文", approved_version: 2, release_version: 2 }).eq("id", newsId);
     c = await store.getCampaign(newsId);
     expect(c).toMatchObject({ contentVersion: 2, approvedVersion: null, releaseVersion: null });
-    expect((await store.listDueCampaigns(new Date())).map((x) => x.id)).not.toContain(newsId);
+    expect((await store.listDueCampaigns(later)).map((x) => x.id)).not.toContain(newsId);
     // 承認を手で外すと許可も外れる
     await admin.rpc("member_mail_approve_campaign", { p_campaign_id: newsId, p_expected_version: 2 });
     await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at });
@@ -213,7 +221,19 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     expect((await admin.from("member_mail_campaigns").update({ release_version: null }).eq("id", newsId)).error).toBeNull();
     expect(await store.getCampaign(newsId)).toMatchObject({ releaseVersion: null });
 
-    // 埋め戻し（マイグレーションで1回呼ぶ関数）: 書き出し済みで承認済みの1回分の文面だけに今の版の許可を入れる
+    // 見送りで閉じる: 許可が外れ、もう許可できない・定期の実行で拾わない
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at })).data).toBe(2);
+    expect((await admin.rpc("member_mail_close_news_draft", { p_campaign_id: newsId })).data).toBe(true);
+    c = await store.getCampaign(newsId);
+    expect(c?.releaseVersion).toBeNull();
+    expect(c?.closedAt).not.toBeNull();
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at })).data).toBeNull();
+    expect((await admin.rpc("member_mail_close_news_draft", { p_campaign_id: newsId })).data).toBe(false);
+    expect((await store.listDueCampaigns(later)).map((x) => x.id)).not.toContain(newsId);
+    await admin.from("member_mail_campaigns").update({ closed_at: null }).eq("id", newsId);
+
+    // 埋め戻し（マイグレーションの BEGIN backfill〜END backfill の SQL をそのまま流す。関数は流したあと消える）:
+    // 書き出し済みで承認済みの1回分の文面だけに今の版の許可を入れる
     await admin.from("member_mail_campaigns").update({ enqueued_at: new Date().toISOString() }).eq("id", newsId);
     const { data: draft2, error: draftErr } = await admin
       .from("member_mail_campaigns")
@@ -222,14 +242,22 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
       .single();
     if (draftErr) throw draftErr;
     await admin.rpc("member_mail_approve_campaign", { p_campaign_id: draft2.id, p_expected_version: 1 });
-    const filled = await admin.rpc("member_mail_release_enqueued_campaigns");
-    expect(filled.error).toBeNull();
-    expect(filled.data).toBeGreaterThanOrEqual(1);
+    const migration = readFileSync(
+      join(process.cwd(), "supabase/migrations/20261201000000_member_mail_news_release.sql"),
+      "utf8",
+    );
+    const backfill = migration.slice(migration.indexOf("-- BEGIN backfill"), migration.indexOf("-- END backfill"));
+    expect(backfill).toContain("DROP FUNCTION public.member_mail_release_enqueued_campaigns()");
+    execFileSync("docker", ["exec", "-i", DB_CONTAINER, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-1", "-q"], {
+      input: backfill,
+      stdio: ["pipe", "ignore", "inherit"],
+    });
     expect(await store.getCampaign(newsId)).toMatchObject({ releaseVersion: 2 });
     // 書き出し前の文面には入れない
     expect(await store.getCampaign(draft2.id)).toMatchObject({ releaseVersion: null });
     await admin.from("member_mail_campaigns").delete().eq("id", draft2.id);
-    expect((await anon.rpc("member_mail_release_enqueued_campaigns")).error).not.toBeNull();
+    // 埋め戻しの関数は残っていない
+    expect((await admin.rpc("member_mail_release_enqueued_campaigns")).error).not.toBeNull();
 
     // 待っている行を残さない（あとのテストの送る処理が拾わないように）
     await admin.from("member_mail_deliveries").delete().eq("campaign_id", newsId);
@@ -267,7 +295,7 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     const released = await admin.rpc("member_mail_release_campaign", {
       p_campaign_id: campaignId,
       p_expected_version: c.contentVersion,
-      p_scheduled_at: new Date().toISOString(),
+      p_scheduled_at: new Date(Date.now() + 60_000).toISOString(),
     });
     expect(released.data).toBe(c.contentVersion);
     c = (await store.getCampaign(campaignId))!;

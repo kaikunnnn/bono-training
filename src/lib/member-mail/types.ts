@@ -125,6 +125,8 @@ export interface Campaign {
    * 常設の文面（standingKey あり）では見ない
    */
   releaseVersion?: number | null;
+  /** 下書きを「見送り」として閉じた時刻（#366。member_mail_campaigns.closed_at）。閉じた文面はオーナーにも全員にも送らない */
+  closedAt?: Date | null;
   /**
    * 1回分の文面（weekly など）: 送り始めてよい時刻。
    * 常設の文面: 仕組みを有効にした時刻。この時刻より後に入会した人だけが対象（過去の入会者にさかのぼらない）。NULL なら何もしない
@@ -284,7 +286,13 @@ export interface MailStore {
   /** 一意制約つき INSERT（既にあれば何もしない）。新しく入った件数を返す */
   insertDeliveries(rows: NewDelivery[]): Promise<number>;
   /** campaignIds を渡すと、その文面の行だけ（毎日の実行で常設の文面だけ送るため） */
-  listDueDeliveryIds(now: Date, limit: number, campaignIds?: readonly string[]): Promise<string[]>;
+  /** kinds を渡すと、その種類の行だけ（水曜の朝に news の行だけ送るため。#366） */
+  listDueDeliveryIds(
+    now: Date,
+    limit: number,
+    campaignIds?: readonly string[],
+    kinds?: readonly MailKind[],
+  ): Promise<string[]>;
   /**
    * その文面の、オーナー確認用（audience=owner）の行のうち、版が contentVersion で、userIds の人の行（#366 オーナーにだけ実物を送る口）。
    * 全員分（audience=all）の行・ほかの文面の行は返さない

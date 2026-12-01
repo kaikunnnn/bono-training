@@ -2,12 +2,17 @@
 // 新着・イベントのお知らせ（#366 スライス2）の下書きファイルの読み取り・検査・オーナーに渡すコマンド。
 import { describe, it, expect } from "vitest";
 import {
+  commandA,
+  commandB,
+  commandClose,
   defaultLabel,
   DraftFormatError,
   draftBlockReason,
+  jstIso,
   nextMondayEightJst,
-  ownerCommands,
   parseDraftFile,
+  releaseSql,
+  ZONED_ISO_RE,
 } from "@/lib/news-mail/draft";
 
 const FILE = `---
@@ -59,23 +64,31 @@ describe("次の月曜 8:00（日本時間）", () => {
   });
 });
 
-describe("オーナーに渡すコマンド", () => {
-  it("承認・許可は版番号つき、許可は送り始めの時刻つき。.env.local を読んで ! で貼れる形", () => {
-    const c = ownerCommands({
-      cwd: "/work/bono",
-      campaignId: "11111111-1111-4111-8111-111111111111",
-      contentVersion: 2,
-      sendAt: new Date("2026-12-06T23:00:00Z"),
-      siteOrigin: "https://www.bo-no.design",
-    });
-    expect(c.approve).toBe(
-      "! cd '/work/bono' && bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/decide.ts approve --campaign 11111111-1111-4111-8111-111111111111 --version 2 --production'",
+describe("オーナーに渡すコマンド（エージェントは本番の鍵を持たない。オーナーが ! で実行する2本）", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+
+  it("コマンド A: 下書きファイルを渡して prepare.ts（.env.local を読み込む・--replace は明示したときだけ）", () => {
+    expect(commandA({ cwd: "/work/bono", draftPath: "/work/drafts/12-7.md" })).toBe(
+      "! cd '/work/bono' && bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/prepare.ts '\\''/work/drafts/12-7.md'\\'' --production'",
     );
-    expect(c.release).toContain("decide.ts release --campaign 11111111-1111-4111-8111-111111111111 --version 2 --at 2026-12-06T23:00:00.000Z --production");
-    expect(c.preview).toContain("https://www.bo-no.design/api/member-mail/owner-preview?campaign=11111111-1111-4111-8111-111111111111");
-    expect(c.approveSql).toBe("SELECT public.member_mail_approve_campaign('11111111-1111-4111-8111-111111111111', 2);");
-    expect(c.releaseSql).toBe(
-      "SELECT public.member_mail_release_campaign('11111111-1111-4111-8111-111111111111', 2, '2026-12-06T23:00:00.000Z');",
+    expect(commandA({ cwd: "/w", draftPath: "/d.md", replace: true })).toContain("prepare.ts '\\''/d.md'\\'' --replace --production");
+  });
+
+  it("コマンド B: 版番号つき・送り始めは時差つきの日時（次の月曜 8:00 日本時間）", () => {
+    const sendAt = new Date("2026-12-06T23:00:00Z");
+    expect(jstIso(sendAt)).toBe("2026-12-07T08:00:00+09:00");
+    expect(commandB({ cwd: "/work/bono", campaignId: ID, contentVersion: 2, sendAt })).toBe(
+      `! cd '/work/bono' && bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/decide.ts release --campaign ${ID} --version 2 --at 2026-12-07T08:00:00+09:00 --production'`,
     );
+    expect(releaseSql(ID, 2, sendAt)).toBe(`SELECT public.member_mail_release_campaign('${ID}', 2, '2026-12-07T08:00:00+09:00');`);
+    expect(commandClose({ cwd: "/w", campaignId: ID })).toContain(`decide.ts close --campaign ${ID} --production`);
+  });
+
+  it("--at は時差つきの ISO だけ受け付ける", () => {
+    expect(ZONED_ISO_RE.test("2026-12-07T08:00:00+09:00")).toBe(true);
+    expect(ZONED_ISO_RE.test("2026-12-06T23:00:00.000Z")).toBe(true);
+    expect(ZONED_ISO_RE.test("2026-12-07T08:00:00")).toBe(false);
+    expect(ZONED_ISO_RE.test("2026-12-07")).toBe(false);
+    expect(ZONED_ISO_RE.test("12/7 8:00")).toBe(false);
   });
 });

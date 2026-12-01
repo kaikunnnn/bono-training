@@ -11,6 +11,7 @@
  *   本文（src/lib/member-mail/content.ts の書き方: 段落は空行・行頭 "## " は見出し・行頭 "- " は箇条書き・リンクは [文字](https://...)）
  */
 import { getCampaignBlockReason } from "@/lib/member-mail/content";
+import { nextMondayEightJst } from "@/lib/member-mail/dates";
 import type { Campaign } from "@/lib/member-mail/types";
 
 export interface NewsDraft {
@@ -23,21 +24,9 @@ export interface NewsDraft {
 export class DraftFormatError extends Error {}
 
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 次の月曜 8:00（日本時間）。今がちょうど月曜 8:00 以降なら翌週の月曜 */
-export function nextMondayEightJst(now: Date): Date {
-  const shifted = new Date(now.getTime() + JST_OFFSET_MS);
-  const dow = shifted.getUTCDay(); // 0=日
-  const midnight = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
-  let daysAhead = (1 - dow + 7) % 7;
-  let candidate = midnight + daysAhead * DAY_MS + 8 * 60 * 60 * 1000 - JST_OFFSET_MS;
-  if (candidate <= now.getTime()) {
-    daysAhead += 7;
-    candidate = midnight + daysAhead * DAY_MS + 8 * 60 * 60 * 1000 - JST_OFFSET_MS;
-  }
-  return new Date(candidate);
-}
+/** 次の月曜 8:00（日本時間）＝お知らせの次の送る枠（src/lib/member-mail/dates.ts） */
+export { nextMondayEightJst };
 
 /** 「12/8」のような日本時間の月/日 */
 export function jstMonthDay(at: Date): string {
@@ -95,30 +84,44 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** 日本時間の時差つき ISO（例: 2026-12-07T08:00:00+09:00）。decide.ts の --at に渡す形 */
+export function jstIso(at: Date): string {
+  const j = new Date(at.getTime() + JST_OFFSET_MS);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${j.getUTCFullYear()}-${pad(j.getUTCMonth() + 1)}-${pad(j.getUTCDate())}T${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}:${pad(j.getUTCSeconds())}+09:00`;
+}
+
+/** decide.ts の --at に受け付ける形（時差つきの ISO だけ。時差の無い日時は日本時間か UTC か分からないので断る） */
+export const ZONED_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** .env.local の鍵を読み込んで、オーナーが `!` で貼って実行する形にする（本番の書き込みはオーナーが手で行う決まり） */
+function ownerBang(cwd: string, inner: string): string {
+  return `! cd ${shellQuote(cwd)} && bash -c ${shellQuote(`set -a; source .env.local; set +a; ${inner}`)}`;
+}
+
 /**
- * オーナーが `!` で貼って実行するコマンド（本番の書き込みはオーナーが手で行う決まり）。
- * .env.local の鍵を読み込んで、scripts/news-mail/decide.ts（承認・許可）を呼ぶ。owner-preview は受け口を叩く
+ * コマンド A（毎週・オーナーが実行）: 下書きの登録（--replace で上書き）→ 見るための承認 → オーナーにだけ実物 → 全員なら何人か。
+ * 最後にコマンド B を出す
  */
-export function ownerCommands(input: {
-  cwd: string;
-  campaignId: string;
-  contentVersion: number;
-  sendAt: Date;
-  siteOrigin: string;
-}): { preview: string; approve: string; release: string; approveSql: string; releaseSql: string } {
-  const wrap = (inner: string) => `! cd ${shellQuote(input.cwd)} && bash -c ${shellQuote(`set -a; source .env.local; set +a; ${inner}`)}`;
-  const at = input.sendAt.toISOString();
-  return {
-    preview: wrap(
-      `curl -sS -X POST -H "Authorization: Bearer $CRON_SECRET" "${input.siteOrigin}/api/member-mail/owner-preview?campaign=${input.campaignId}"`,
-    ),
-    approve: wrap(
-      `npx tsx scripts/news-mail/decide.ts approve --campaign ${input.campaignId} --version ${input.contentVersion} --production`,
-    ),
-    release: wrap(
-      `npx tsx scripts/news-mail/decide.ts release --campaign ${input.campaignId} --version ${input.contentVersion} --at ${at} --production`,
-    ),
-    approveSql: `SELECT public.member_mail_approve_campaign('${input.campaignId}', ${input.contentVersion});`,
-    releaseSql: `SELECT public.member_mail_release_campaign('${input.campaignId}', ${input.contentVersion}, '${at}');`,
-  };
+export function commandA(input: { cwd: string; draftPath: string; replace?: boolean }): string {
+  const replace = input.replace ? " --replace" : "";
+  return ownerBang(input.cwd, `npx tsx scripts/news-mail/prepare.ts ${shellQuote(input.draftPath)}${replace} --production`);
+}
+
+/** コマンド B（毎週・オーナーが実行）: 全員に送る許可（版番号つき・次の送る枠） */
+export function commandB(input: { cwd: string; campaignId: string; contentVersion: number; sendAt: Date }): string {
+  return ownerBang(
+    input.cwd,
+    `npx tsx scripts/news-mail/decide.ts release --campaign ${input.campaignId} --version ${input.contentVersion} --at ${jstIso(input.sendAt)} --production`,
+  );
+}
+
+/** 見送りで閉じるコマンド（オーナーにだけ実物を送ったあとでも閉じられる） */
+export function commandClose(input: { cwd: string; campaignId: string }): string {
+  return ownerBang(input.cwd, `npx tsx scripts/news-mail/decide.ts close --campaign ${input.campaignId} --production`);
+}
+
+/** SQL エディタで同じことをするとき（コマンド B の代わり） */
+export function releaseSql(campaignId: string, contentVersion: number, sendAt: Date): string {
+  return `SELECT public.member_mail_release_campaign('${campaignId}', ${contentVersion}, '${jstIso(sendAt)}');`;
 }

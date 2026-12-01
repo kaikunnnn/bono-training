@@ -20,7 +20,7 @@
  * - 30分相談を予約した人（327-F・targets.ts の CONSULT_BOOKED_EXCLUDED_KEYS の文面）は、選ぶときと送る直前の両方で外す
  */
 import { getCampaignBlockReason, getReleaseBlockReason, renderMail, unsubscribeHeaders } from "./content";
-import { isWithinSendWindow, jstDayStart, jstWeekStart } from "./dates";
+import { isWithinSendWindow, jstDayStart, jstWeekStart, nextMondayEightJst } from "./dates";
 import type { LessonIndex } from "./learned";
 import { peopleLines, reasonLabel } from "./member-labels";
 import type { MailOpsPeople, NotifyMailOps } from "./ops-alert";
@@ -187,7 +187,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
       },
       note: [
         blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
-        releasedButHeld ? releasedButHeldNote(campaign, mode) : "",
+        releasedButHeld ? releasedButHeldNote(campaign, mode, now) : "",
       ].join(""),
       people: await selectionPeople(deps, selection, "送るとしたら"),
     });
@@ -398,17 +398,54 @@ function isReleasedForAll(campaign: Campaign): boolean {
 /** 許可した文面が拾われなくなる時刻（送り始めから7日。store.ts の DUE_WINDOW_MS と同じ） */
 const RELEASE_WINDOW_MS = 7 * DAY_MS;
 
+/**
+ * 1回分の文面を拾う（書き出す）定期の実行（vercel.json と合わせる。日本時間）。
+ * 月・火は 8/9/10 時のいつもの回。水曜の 8/9/10 時は news だけ拾って送る（#366。月〜水の3日で送り切るため）
+ */
+export const ONE_OFF_RUN_HOURS_JST = [8, 9, 10] as const;
+export function oneOffRunWeekdaysJst(kind: MailKind): readonly number[] {
+  return kind === "news" ? [1, 2, 3] : [1, 2];
+}
+/** cron は数十秒遅れて動くことがあるので、7日の窓の終わりぎりぎりの回は数えない */
+const PICKUP_MARGIN_MS = 10 * 60 * 1000;
+
+/**
+ * 許可した文面が、送り始めから7日の窓のうちで実際に拾われる最後の実行の時刻（無ければ null）。
+ * 運用通知の「いつまでに all にすれば送られるか」に使う
+ */
+export function lastPickupRun(scheduledAt: Date, kind: MailKind): Date | null {
+  const JST = 9 * 60 * 60 * 1000;
+  const end = scheduledAt.getTime() + RELEASE_WINDOW_MS - PICKUP_MARGIN_MS;
+  const days = oneOffRunWeekdaysJst(kind);
+  let last: number | null = null;
+  const startDay = jstDayStart(scheduledAt).getTime();
+  for (let d = 0; d <= 7; d++) {
+    const dayStart = startDay + d * DAY_MS;
+    const dow = new Date(dayStart + JST).getUTCDay();
+    if (!days.includes(dow)) continue;
+    for (const h of ONE_OFF_RUN_HOURS_JST) {
+      const t = dayStart + h * 60 * 60 * 1000;
+      if (t >= scheduledAt.getTime() && t <= end && (last === null || t > last)) last = t;
+    }
+  }
+  return last === null ? null : new Date(last);
+}
+
 function jstDateTimeLabel(at: Date): string {
   const j = new Date(at.getTime() + 9 * 60 * 60 * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${j.getUTCMonth() + 1}/${j.getUTCDate()} ${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}`;
 }
 
-function releasedButHeldNote(campaign: Campaign, mode: MailMode): string {
-  const deadline = campaign.scheduledAt ? new Date(campaign.scheduledAt.getTime() + RELEASE_WINDOW_MS) : null;
+function releasedButHeldNote(campaign: Campaign, mode: MailMode, now: Date): string {
+  const last = campaign.scheduledAt ? lastPickupRun(campaign.scheduledAt, campaign.kind) : null;
   return [
     `全員に送る許可がありますが、スイッチが ${mode} のため全員には書き出していません。`,
-    deadline ? `${jstDateTimeLabel(deadline)}（日本時間）までに全体と種類を all にしないと、この文面は送られずに終わります。` : "",
+    last
+      ? last.getTime() >= now.getTime()
+        ? `この文面を拾う最後の実行は ${jstDateTimeLabel(last)}（日本時間）です。それまでに全体と種類を all にしないと送られずに終わります（遅いほど送り切れない人が出ます）。`
+        : `この文面を拾う最後の実行（${jstDateTimeLabel(last)} 日本時間）はもう過ぎています。送るには許可し直してください。`
+      : "",
   ].join("");
 }
 
@@ -416,7 +453,7 @@ async function notifyReleasedButHeld(deps: MailDeps, campaign: Campaign, mode: M
   await deps.notifyOps({
     title: `全員に送る許可がありますが、まだ書き出していません（${campaign.label}）`,
     counts: { [`released_mode_${mode}`]: 1 },
-    note: releasedButHeldNote(campaign, mode),
+    note: releasedButHeldNote(campaign, mode, deps.now()),
   });
   logEvent("released_but_held", { campaignId: campaign.id, mode });
 }
@@ -747,7 +784,7 @@ export interface BatchResult {
 /** 送信の記録から1回分（数十人まで）送る。cron と手動の両方から呼ぶ */
 export async function runSendBatch(
   deps: MailDeps,
-  options: { limit?: number; timeBudgetMs?: number; campaignIds?: readonly string[] } = {},
+  options: { limit?: number; timeBudgetMs?: number; campaignIds?: readonly string[]; kinds?: readonly MailKind[] } = {},
 ): Promise<BatchResult> {
   const { store } = deps;
   // 1回の上限は1日の上限（既定80）まで。実際に止めるのは時間の予算（関数の実行時間上限 60秒に収める）
@@ -781,7 +818,7 @@ export async function runSendBatch(
     let remaining = settings.dailyLimit - (await store.countSentSince(jstDayStart(startedAt)));
     if (remaining <= 0) return { skippedReason: "daily_limit", staleSending, processed, outcomes };
 
-    const ids = await store.listDueDeliveryIds(startedAt, Math.min(limit, remaining), options.campaignIds);
+    const ids = await store.listDueDeliveryIds(startedAt, Math.min(limit, remaining), options.campaignIds, options.kinds);
     for (const id of ids) {
       if (remaining <= 0) break;
       if (deps.now().getTime() - startedAt.getTime() > timeBudgetMs) break;
@@ -858,6 +895,7 @@ export type OwnerPreviewResult =
   | { outcome: "not_configured" }
   | { outcome: "campaign_missing" }
   | { outcome: "standing_campaign" }
+  | { outcome: "closed" }
   | { outcome: "blocked"; reason: string }
   | { outcome: "no_owner" }
   | { outcome: "daily_limit" }
@@ -890,6 +928,7 @@ export interface WouldSendToAll {
  * - 送れなかった行（速さの上限など）は待ち行列に残り、次にこの口を叩いたときか、
  *   全体・種類がオーナー以上のときの定期の実行で送られる（それ以外の定期の実行では paused のまま）
  * - あわせて「全員に送るとしたら何人か」（wouldSendToAll）を返す。人数だけ出す（count）と同じ選び方で、書き出しはしない。
+ *   送り始めの週で数える（その週にもう送った人は、送り始めの前なので0人。配信停止・届かない・契約は今の状態）
  *   種類に対象の決まり（TARGETS）が無い・読めないときは null
  * 返すのは件数だけ（個人情報なし）。
  */
@@ -902,6 +941,7 @@ export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Prom
   if (!campaign) return { outcome: "campaign_missing" };
   // 常設の文面は文面ごとのスイッチ（standing_mode を owner）でオーナー確認をする（今の決まりのまま）
   if (campaign.standingKey) return { outcome: "standing_campaign" };
+  if (campaign.closedAt) return { outcome: "closed" };
   const blockReason = getCampaignBlockReason(campaign);
   if (blockReason) return { outcome: "blocked", reason: blockReason };
   const owners = settings.ownerUserIds;
@@ -911,7 +951,10 @@ export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Prom
     return { outcome: "daily_limit" };
   }
 
-  const wouldSendToAll = await countWouldSendToAll(deps, campaign, now);
+  // 人数は送り始めの週で数える（許可済みならその時刻、まだなら次の送る枠＝次の月曜 8:00。週1通までの数え方が週で変わるため）
+  const sendStart =
+    campaign.scheduledAt && campaign.scheduledAt.getTime() > now.getTime() ? campaign.scheduledAt : nextMondayEightJst(now);
+  const wouldSendToAll = await countWouldSendToAll(deps, campaign, sendStart);
 
   const category = CATEGORY_OF_KIND[campaign.kind];
   await store.insertDeliveries(

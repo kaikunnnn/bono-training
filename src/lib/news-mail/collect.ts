@@ -5,7 +5,7 @@
  * 選ぶもの:
  * - 前回の news を送った日（since）以降・今より前に公開された、運営が出したコンテンツ
  *   （レッスン・記事・読みもの（guide）・ブログ・体験談（story））。会員の投稿（掲示板・アウトプット・質問）は呼び出し側で読まない
- * - 開催中・これからのイベント（開催日で選ぶ。公開日ではない）。終わったイベントは入れない
+ * - 開催中・これからのイベント（開催日で選ぶ。公開日ではない）。送り始めの予定（sendAt）の時点で終わっているイベントは入れない
  *
  * 公開日の扱い（「新着」に数えてよいか）:
  * - レッスンは公開日の項目を持たない。/updates（getLatestMixedContent）は「紐づく記事の最新の公開日 → _createdAt →
@@ -58,6 +58,8 @@ export interface RawLesson {
   articlePublishedAts: string[];
   /** 紐づく記事ごとの会員限定（isPremium）。無料の記事が1つも無ければレッスンも会員限定とみなす */
   articlePremiums?: (boolean | null)[];
+  /** 紐づく記事の数（公開日の無い記事も含む）。公開日の数と合わなければ、公開日が信用できないレッスンとして扱う */
+  articleTotal?: number | null;
   /** Sanity の _createdAt（下書きを作った日。公開日には使わない。公開日の分からないレッスンを untrusted に出すかの目安だけ） */
   createdAt?: string | null;
 }
@@ -102,6 +104,8 @@ export interface RawEvent {
 export interface CollectInput {
   since: Date;
   now: Date;
+  /** 送り始めの予定（次の月曜 8:00 日本時間）。イベントはこの時点で終わっているものを外す。省略すると now */
+  sendAt?: Date;
   /**
    * 前のお知らせ（全員分を書き出した news）に載せた BONO の URL（normalizeBonoUrl 済み）→ その文面を書き出した時刻（いちばん新しいもの）。
    * null なら過去の文面が読めなかった（送信済みを外せない）
@@ -286,6 +290,7 @@ export function sentUrlsFromCampaigns(rows: readonly { body: string; enqueuedAt:
 }
 
 export function collectNews(input: CollectInput): CollectResult {
+  // 公開日の無い記事を持つレッスンは、新しいレッスンに数えない（下の lessons のところ）
   const { since, now } = input;
   const items: NewsItem[] = [];
   const untrusted: UntrustedItem[] = [];
@@ -296,6 +301,20 @@ export function collectNews(input: CollectInput): CollectResult {
   for (const l of input.lessons) {
     const url = contentUrl("lesson", l.slug);
     const first = lessonFirstPublishedAt(l);
+    const dated = (l.articlePublishedAts ?? []).filter((iso) => toMs(iso) !== null).length;
+    if (first && typeof l.articleTotal === "number" && l.articleTotal !== dated) {
+      // 公開日の無い記事がある: いちばん古い公開日が分からないので新しいレッスンに数えない。
+      // 公開日のある記事がもう since より前に出ていれば、古いレッスンなので黙って外す
+      if (toMs(first)! >= since.getTime() && toMs(first)! <= now.getTime()) {
+        untrusted.push({
+          kind: "lesson",
+          title: l.title,
+          url,
+          reason: `公開日の無い記事がある（記事${l.articleTotal}本のうち公開日あり${dated}本）`,
+        });
+      }
+      continue;
+    }
     if (!first) {
       // 公開日が分からない。Sanity で作ったのが since より前なら新着ではないので黙って外す（古いレッスンで埋めない）
       const created = toMs(l.createdAt);
@@ -416,7 +435,7 @@ export function collectNews(input: CollectInput): CollectResult {
 
   // イベント（開催日で選ぶ）
   for (const e of input.events) {
-    const state = eventState(e, now);
+    const state = eventState(e, input.sendAt ?? now);
     if (!state) continue;
     const url = contentUrl("event", e.slug);
     if (!url) {

@@ -71,6 +71,7 @@ export function getCampaignBlockReason(campaign: Campaign): string | null {
  */
 export function getReleaseBlockReason(campaign: Campaign): string | null {
   if (isStandingKey(campaign.standingKey)) return null;
+  if (campaign.closedAt) return "message_closed";
   const released = campaign.releaseVersion ?? null;
   if (released === null || released !== campaign.contentVersion) return "message_not_released";
   return null;

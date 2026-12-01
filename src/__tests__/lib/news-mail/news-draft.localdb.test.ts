@@ -61,7 +61,7 @@ describe.skipIf(!ENABLED)("ローカルDB: お知らせの下書き（member_mai
     await admin.rpc("member_mail_approve_campaign", { p_campaign_id: id, p_expected_version: 1 });
     expect((await admin.rpc("member_mail_create_news_draft", draft(2))).data).toBe(id);
     // 許可まで済んだら下書きではない → 新しく作れる
-    await admin.rpc("member_mail_release_campaign", { p_campaign_id: id, p_expected_version: 1, p_scheduled_at: new Date().toISOString() });
+    await admin.rpc("member_mail_release_campaign", { p_campaign_id: id, p_expected_version: 1, p_scheduled_at: new Date(Date.now() + 60_000).toISOString() });
     const second = await admin.rpc("member_mail_create_news_draft", draft(2));
     expect(second.error).toBeNull();
     expect(second.data).not.toBe(id);
@@ -71,6 +71,36 @@ describe.skipIf(!ENABLED)("ローカルDB: お知らせの下書き（member_mai
       .select("id", { count: "exact", head: true })
       .like("label", `localdb-news-draft-${RUN}-%`);
     expect(count).toBe(2);
+  });
+
+  it("下書きの上書き（版が上がり承認が外れる）・許可済みは上書きしない・見送りで閉じると二重登録防止から外れる", async () => {
+    // 前のテストの続き: draft(2) が未承認の下書き
+    const { data: open } = await admin.from("member_mail_campaigns").select("id").eq("label", `localdb-news-draft-${RUN}-2`).single();
+    const id = open!.id as string;
+    await admin.rpc("member_mail_approve_campaign", { p_campaign_id: id, p_expected_version: 1 });
+    const replaced = await admin.rpc("member_mail_replace_news_draft", { p_campaign_id: id, ...draft(3), p_body: "直した本文" });
+    expect(replaced.data).toBe(2);
+    const { data: row } = await admin
+      .from("member_mail_campaigns")
+      .select("label, body, content_version, approved_version, release_version")
+      .eq("id", id)
+      .single();
+    expect(row).toEqual({ label: `localdb-news-draft-${RUN}-3`, body: "直した本文", content_version: 2, approved_version: null, release_version: null });
+    // 許可済みは上書きしない
+    await admin.rpc("member_mail_approve_campaign", { p_campaign_id: id, p_expected_version: 2 });
+    await admin.rpc("member_mail_release_campaign", { p_campaign_id: id, p_expected_version: 2, p_scheduled_at: new Date(Date.now() + 60_000).toISOString() });
+    expect((await admin.rpc("member_mail_replace_news_draft", { p_campaign_id: id, ...draft(4) })).data).toBeNull();
+    // 見送りで閉じる（許可済み・実物を送ったあとでも）→ 次の下書きを作れる
+    expect((await admin.rpc("member_mail_close_news_draft", { p_campaign_id: id })).data).toBe(true);
+    const next = await admin.rpc("member_mail_create_news_draft", draft(5));
+    expect(next.data).not.toBe(id);
+    created.push(next.data as string);
+    // 閉じた文面は上書きできない
+    expect((await admin.rpc("member_mail_replace_news_draft", { p_campaign_id: id, ...draft(6) })).data).toBeNull();
+    // anon からは使えない
+    const anon = createClient(URL, ANON, { auth: { persistSession: false } });
+    expect((await anon.rpc("member_mail_replace_news_draft", { p_campaign_id: id, ...draft(7) })).error).not.toBeNull();
+    expect((await anon.rpc("member_mail_close_news_draft", { p_campaign_id: next.data })).error).not.toBeNull();
   });
 
   it("空の件名・本文は入れない", async () => {

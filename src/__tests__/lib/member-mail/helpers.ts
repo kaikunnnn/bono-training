@@ -140,6 +140,7 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
         !c.standingKey &&
         // 全員に送る許可が無い文面は拾わない（#366。store.ts と同じ）
         (c.releaseVersion ?? null) !== null &&
+        !c.closedAt &&
         c.scheduledAt &&
         c.scheduledAt <= now &&
         now.getTime() - c.scheduledAt.getTime() <= 7 * 86400000 &&
@@ -272,9 +273,10 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
     }
     return n;
   }
-  async listDueDeliveryIds(now: Date, limit: number, campaignIds?: readonly string[]) {
+  async listDueDeliveryIds(now: Date, limit: number, campaignIds?: readonly string[], kinds?: readonly MailKind[]) {
     return this.deliveries
       .filter((d) => !campaignIds || campaignIds.includes(d.campaignId))
+      .filter((d) => !kinds || kinds.includes(d.kind))
       .filter(
         (d) =>
           (d.status === "queued" && d.nextAttemptAt <= now) ||

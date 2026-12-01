@@ -34,12 +34,24 @@
       "schedule": "0 1 * * 1,2"
     },
     {
+      "path": "/api/cron/member-mail?run=wed8&only=standing&news=1",
+      "schedule": "0 23 * * 2"
+    },
+    {
+      "path": "/api/cron/member-mail?run=wed9&only=standing&news=1",
+      "schedule": "0 0 * * 3"
+    },
+    {
+      "path": "/api/cron/member-mail?run=wed10&only=standing&news=1",
+      "schedule": "0 1 * * 3"
+    },
+    {
       "path": "/api/cron/member-mail?run=daily&only=standing",
-      "schedule": "0 23 * * 2-6"
+      "schedule": "0 23 * * 3-6"
     },
     {
       "path": "/api/cron/member-mail?run=daily9&only=standing",
-      "schedule": "0 0 * * 0,3-6"
+      "schedule": "0 0 * * 0,4-6"
     }
   ]
 }
