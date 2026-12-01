@@ -45,7 +45,7 @@ PR #307 の後のコードは `_shared/supabase-keys.ts` を通してキーを�
   - get-content（true）: secret
   - preview-subscription-change（true）: secret
   - stripe-webhook-test（false）: secret
-  - webflow-series（false）: キーを読まない（Sanity/Webflow のみ）
+  - webflow-series（false）: Supabase のキーを読まない（WEBFLOW_API_TOKEN のみ）
 - キーを読まない: fetch-ogp（true）。デプロイ不要
 - リポに無い（中身未確認、legacy を読んでいれば無効化で止まる想定）: get-mdx-content（true）/ get-task-content（true）/ get-training-meta（false）/ debug-storage（false）
 
@@ -59,7 +59,7 @@ PR #307 の後のコードは `_shared/supabase-keys.ts` を通してキーを�
   - src/lib/services/training/training-detail.ts
   - src/app/(auth)/actions.ts（check-migrated-user を `apikey` ヘッダーで呼ぶ。PR #307 で変更）
 - `SUPABASE_SERVICE_ROLE_KEY`（→ 新しい secret キーの値に差し替える）
-  - src/app/api/ai-chat/route.ts（11/6 以降に追加）
+  - src/app/api/ai-chat/route.ts
   - src/app/api/cron/onboarding-funnel/route.ts
   - src/app/api/cron/storage-usage/route.ts
   - src/app/api/feedback-apply/submit/route.ts
@@ -67,6 +67,7 @@ PR #307 の後のコードは `_shared/supabase-keys.ts` を通してキーを�
   - src/app/questions/[slug]/actions.ts
   - src/lib/events/registration.ts
   - src/lib/member-mail/store.ts（11/6 以降に追加。auth.admin.getUserById を使う）
+  - src/lib/member-mail/runtime.ts（11/6 以降に追加。説明コメントのみ）
   - src/lib/member-mail/slack-dm-store.ts（11/6 以降に追加）
   - src/lib/questions/board-user-stats.ts
   - src/lib/services/notifications-create.ts
@@ -107,8 +108,9 @@ unset DB_URL
 
 ### 実行場所とコマンド
 
-- PR #307 をマージした後の main、またはこのブランチの最新を取り込んだ作業フォルダのルートで実行する
-  - 古い作業フォルダ（rebase 前のブランチ）からデプロイしない
+- PR #307 をマージした後の main（`git pull` 済み）のリポジトリのルートで実行する
+  - マージ前に進める場合は、PR のブランチ `feature/supabase-key-migration-code-prep` を `git fetch` して最新（2026-12-01 に main へ rebase 済み）にした作業フォルダから実行する
+  - 1〜3 をデプロイした作業フォルダ（`.claude/worktrees/agent-a552154d07cbfd924`）は rebase 前の 7a09c33c のまま。そこで続けるなら先に `git fetch && git reset --hard origin/feature/supabase-key-migration-code-prep`（未コミットの変更が無いことを確認してから）
 - 毎回このコマンドで、関数名だけ変える
 
 ```bash
@@ -142,7 +144,7 @@ npx supabase@2.109.0 functions deploy <関数名> --project-ref fryogvfhymnpiqws
 - 9 update-subscription
   - 確認: 本番では決済が動くので実際のプラン変更はしない。関数ログで 500 が出ていないことと、次の実際の呼び出しが 200 であることを見る
 - 10 create-checkout
-  - 確認: /subscription で「選択する」を押し、Stripe の決済画面が開くところまで（支払いはしない）。関数ログに 200
+  - 確認: 本番では決済が動くので、関数ログで 500 が出ていないことと、次の実際の呼び出しが 200 であることを見る（計画書どおり。テスト用アカウントで Stripe の決済画面が開くところまで見るかはオーナー判断。支払いはしない）
 - 11 stripe-webhook（必ず最後）
   - 確認: Stripe ダッシュボード > 開発者 > Webhook > 本番の宛先 > 最近のイベントから1件「再送」し、200 が返る。関数ログにエラーが無い。その後の実イベントの処理もログで確認
   - 失敗していたら、すぐ下の「戻し方」で旧コードへ戻し、失敗したイベントを Stripe から再送する
@@ -194,7 +196,10 @@ git checkout HEAD -- supabase/functions/<関数名>        # 作業フォルダ�
 ### 無効化の前に
 
 - Supabase のログ（API Gateway / edge_logs）で、legacy キー（`apikey` が `eyJ` で始まるもの）の利用が直近で残っていないか見る。残っていれば利用元を特定してから進める
-- 週1回以上の間隔で動く処理（週次の cron・月次の集計など）を洗い出し、無効化の後に1回は動いたことを確認する予定を立てる
+- 間隔の長い処理は、無効化の後に1回は動いたことを確認する（時刻は日本時間。vercel.json の crons より）
+  - 週1回: storage-usage（月曜 6:00）/ onboarding-funnel（月曜 7:00）。どちらも SUPABASE_SERVICE_ROLE_KEY を使う
+  - 毎日: sanity-health（9:00）/ slack-member-sync（9:00）/ slack-welcome（10:00）/ member-mail（朝 8〜10 時台、曜日ごとに複数）
+  - 木曜のお知らせメール（scripts/news-mail、オーナーの Mac から実行）
 - デプロイしない関数（check-subscription / get-content / preview-subscription-change / stripe-webhook-test / リポに無い4本）は、無効化で止まる想定。Stripe のテスト用 Webhook の宛先に stripe-webhook-test が残っていないかを確認しておく
 
 ### 手順
