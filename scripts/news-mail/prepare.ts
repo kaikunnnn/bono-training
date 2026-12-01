@@ -2,7 +2,7 @@
  * コマンド A（#366。毎週オーナーが `!` で実行する）:
  *   下書きの登録（または --replace で上書き）→ 見るための承認（版番号つき）→ オーナーにだけ実物 → 全員なら何人かを表示 → コマンド B を出す
  *
- *   cd /Users/kaitakumi/Documents/bono-training && npx tsx scripts/news-mail/prepare.ts <下書き.md> [--replace] --production
+ *   cd /Users/kaitakumi/orca/workspaces/bono-training/news-mail-ops && npx tsx scripts/news-mail/prepare.ts <下書き.md> [--replace] --production
  *
  * - 本番の鍵は --keys-file（既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）から読む。エージェントは実行しない
  * - オーナーにだけ実物を送るのは、本番の受け口 /api/member-mail/owner-preview を CRON_SECRET で叩く
