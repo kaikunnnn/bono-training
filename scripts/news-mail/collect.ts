@@ -11,13 +11,15 @@
  *   1. --since の指定
  *   2. Supabase（鍵があるとき）の member_mail_campaigns で kind='news' の、全員分を書き出した最新の enqueued_at
  *   3. 今から14日前
+ * 前のお知らせに載せたもの: Supabase の鍵があれば、全員分を書き出した news の文面の本文から BONO の URL を集めて外す
+ *   （出力の alreadySent）。鍵が無いと外せないので warnings に出る。
  * Sanity の読み方は src/lib/sanity.ts と同じ（projectId / dataset は NEXT_PUBLIC_SANITY_*、useCdn: true）。
  * --dataset（または NEWS_MAIL_SANITY_DATASET）で dataset を切り替えられる。既定は production。
  * 選び方は src/lib/news-mail/collect.ts（テストあり）。出力は JSON（標準出力）。
  */
 import { createClient } from "@sanity/client";
 import { NOT_DOC_FILTER } from "../../src/lib/doc-content-utils";
-import { collectNews, type RawArticle, type RawEvent, type RawLesson, type RawPost } from "../../src/lib/news-mail/collect";
+import { collectNews, sentUrlsFromCampaigns, type RawArticle, type RawEvent, type RawLesson, type RawPost } from "../../src/lib/news-mail/collect";
 import { argValue, supabaseFromEnv } from "./supabase-env";
 
 const argv = process.argv.slice(2);
@@ -69,36 +71,49 @@ const EVENTS = `*[_type == "event"] {
   eventStartAt, eventEndAt, eventYear, eventMonth, eventPeriod
 }`;
 
-async function resolveSince(now: Date): Promise<{ since: Date; source: string }> {
+/** 全員分を書き出した news の文面（本文・書き出した時刻）。鍵が無ければ null */
+async function readSentCampaigns(): Promise<{ rows: { body: string; enqueuedAt: Date }[]; target: string } | null> {
+  const { client, target } = supabaseFromEnv(argv, { required: false, readOnly: true });
+  if (!client) return null;
+  const rows: { body: string; enqueuedAt: Date }[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await client
+      .from("member_mail_campaigns")
+      .select("body, enqueued_at")
+      .eq("kind", "news")
+      .not("enqueued_at", "is", null)
+      .order("enqueued_at", { ascending: false })
+      .range(from, from + 999);
+    if (error) throw new Error(`過去の news を読めませんでした: ${error.code ?? "unknown"}`);
+    for (const r of data ?? []) rows.push({ body: String(r.body ?? ""), enqueuedAt: new Date(r.enqueued_at as string) });
+    if (!data || data.length < 1000) break;
+  }
+  return { rows, target };
+}
+
+function resolveSince(
+  now: Date,
+  sent: Awaited<ReturnType<typeof readSentCampaigns>>,
+): { since: Date; source: string } {
   const given = argValue(argv, "--since");
   if (given) {
     const d = new Date(given);
     if (Number.isNaN(d.getTime())) throw new Error("--since が日時として読めません");
     return { since: d, source: "--since" };
   }
-  const { client, target } = supabaseFromEnv(argv, { required: false, readOnly: true });
-  if (client) {
-    const { data, error } = await client
-      .from("member_mail_campaigns")
-      .select("enqueued_at")
-      .eq("kind", "news")
-      .not("enqueued_at", "is", null)
-      .order("enqueued_at", { ascending: false })
-      .limit(1);
-    if (error) throw new Error(`前回の news を読めませんでした: ${error.code ?? "unknown"}`);
-    const last = data?.[0]?.enqueued_at as string | undefined;
-    if (last) return { since: new Date(last), source: `前回の news の書き出し（${target}）` };
-  }
+  // rows は書き出しの新しい順
+  if (sent && sent.rows.length > 0) return { since: sent.rows[0].enqueuedAt, source: `前回の news の書き出し（${sent.target}）` };
   return {
     since: new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000),
-    source: client ? `前回の news が無いため${DEFAULT_LOOKBACK_DAYS}日前` : `Supabase の鍵が無いため${DEFAULT_LOOKBACK_DAYS}日前`,
+    source: sent ? `前回の news が無いため${DEFAULT_LOOKBACK_DAYS}日前` : `Supabase の鍵が無いため${DEFAULT_LOOKBACK_DAYS}日前`,
   };
 }
 
 async function main() {
   const nowArg = argValue(argv, "--now");
   const now = nowArg ? new Date(nowArg) : new Date();
-  const { since, source } = await resolveSince(now);
+  const sent = await readSentCampaigns();
+  const { since, source } = resolveSince(now, sent);
   // GROQ では文字の比較なので1日広めに読み、正確な範囲は collectNews で絞る
   const params = { since: new Date(since.getTime() - 86_400_000).toISOString() };
   const [lessons, articles, guides, blogPosts, stories, events] = await Promise.all([
@@ -109,7 +124,8 @@ async function main() {
     sanity.fetch<RawPost[]>(STORIES, params),
     sanity.fetch<RawEvent[]>(EVENTS),
   ]);
-  const result = collectNews({ since, now, lessons, articles, guides, blogPosts, stories, events });
+  const sentUrls = sent ? sentUrlsFromCampaigns(sent.rows) : null;
+  const result = collectNews({ since, now, lessons, articles, guides, blogPosts, stories, events, sentUrls });
   console.log(JSON.stringify({ dataset: DATASET, sinceSource: source, ...result }, null, 2));
 }
 

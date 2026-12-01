@@ -16,6 +16,16 @@
  * - 前からあるレッスンに足された記事は、レッスンごとに1項目にまとめる（articles に1本ずつ。URL はレッスンのページ）
  * - レッスンに入っていない記事は1本ずつ1項目
  * - 公開日が今より後（予約）は入れない
+ *
+ * 一度お知らせに載せたものは次から載せない（2026-12-01 オーナー決定）:
+ * - 全員分を書き出した news の文面の本文に出てくる BONO の URL（sentUrls）と同じ URL の項目は外し、alreadySent に出す
+ * - URL はクエリ（?from= など）・#・末尾の / を除いた形でくらべる（normalizeBonoUrl）
+ * - 前からあるレッスンに足された記事のまとめは、記事の URL が載っていれば外す。
+ *   レッスンの URL が載っていても、その文面がその記事の公開より後に書き出されたものなら、載せた（案内した）とみなして外す
+ * - 過去の文面が読めない（sentUrls が null）ときは外せないので warnings に書く
+ *
+ * 「送れる量」（enough）は、前回より後に公開された（newSinceLast）まだ載せていない項目だけで数える。
+ * 開催中・これからでも、前回以前に公開されたイベントは一覧には載せる（まだ載せていなければ候補）が、数えない。
  */
 import { formatEventDate, getEventStatus, type EventPeriod } from "@/lib/events/event-schedule";
 
@@ -92,6 +102,11 @@ export interface RawEvent {
 export interface CollectInput {
   since: Date;
   now: Date;
+  /**
+   * 前のお知らせ（全員分を書き出した news）に載せた BONO の URL（normalizeBonoUrl 済み）→ その文面を書き出した時刻（いちばん新しいもの）。
+   * null なら過去の文面が読めなかった（送信済みを外せない）
+   */
+  sentUrls?: Map<string, Date> | null;
   lessons: RawLesson[];
   articles: RawArticle[];
   guides: RawPost[];
@@ -114,8 +129,8 @@ export interface NewsItem {
   eventEndAt?: string | null;
   eventDateLabel?: string | null;
   eventState?: "ongoing" | "upcoming";
-  /** イベントだけ: 前回の送信より後に公開されたか（前回のお知らせで載せていない見込み） */
-  newSinceLast?: boolean;
+  /** 前回の送信より後に公開されたか（イベント以外は、公開日で選ぶので常に true）。送れる量の判定はこれが true の項目だけで数える */
+  newSinceLast: boolean;
   summary: string;
   imageUrl: string | null;
   /**
@@ -146,8 +161,15 @@ export interface CollectResult {
   now: string;
   enough: boolean;
   reason: string;
+  /** 載せる候補（items）の種類ごとの数 */
   counts: Record<NewsItemKind, number>;
+  /** そのうち前回より後に公開されたもの（送れる量の判定に使う数） */
+  freshCounts: Record<NewsItemKind, number>;
   items: NewsItem[];
+  /** 前のお知らせにもう載せたので外したもの */
+  alreadySent: { count: number; items: { kind: NewsItemKind; title: string; url: string; sentAt: string }[] };
+  /** 注意（例: 過去の文面が読めず、送信済みを外せていない） */
+  warnings: string[];
   /** 新着かどうか判断できず、数えなかったもの（公開日が信用できない・URL が作れない） */
   untrusted: UntrustedItem[];
 }
@@ -217,6 +239,52 @@ export function eventState(event: RawEvent, now: Date): "ongoing" | "upcoming" |
   return start !== null && now.getTime() >= start ? "ongoing" : "upcoming";
 }
 
+/**
+ * BONO のサイトの URL を比べられる形にする（https://www.bo-no.design + パス。クエリ・#・末尾の / を除く）。
+ * BONO 以外・URL として読めないものは null
+ */
+export function normalizeBonoUrl(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.hostname.replace(/^www\./, "") !== "bo-no.design") return null;
+  let path = u.pathname;
+  try {
+    // 日本語の slug が「そのまま」と「%エンコード」のどちらで書かれても同じにする
+    path = encodeURI(decodeURI(path));
+  } catch {
+    // 読めない % はそのまま
+  }
+  path = path.replace(/\/+$/, "");
+  return `${SITE_ORIGIN}${path}`;
+}
+
+/** 文面の本文から BONO の URL を集める（リンク記法 [文字](URL) と、そのまま書いた URL の両方） */
+export function bonoUrlsInBody(body: string): string[] {
+  const out = new Set<string>();
+  for (const m of body.matchAll(/https?:\/\/[^\s)\]>"'<]+/g)) {
+    const n = normalizeBonoUrl(m[0]);
+    if (n) out.add(n);
+  }
+  return [...out];
+}
+
+/** 全員分を書き出した news の文面（本文・書き出した時刻）から、載せた URL → いちばん新しい書き出しの時刻 を作る */
+export function sentUrlsFromCampaigns(rows: readonly { body: string; enqueuedAt: Date }[]): Map<string, Date> {
+  const out = new Map<string, Date>();
+  for (const r of rows) {
+    for (const url of bonoUrlsInBody(r.body)) {
+      const cur = out.get(url);
+      if (!cur || r.enqueuedAt > cur) out.set(url, r.enqueuedAt);
+    }
+  }
+  return out;
+}
+
 export function collectNews(input: CollectInput): CollectResult {
   const { since, now } = input;
   const items: NewsItem[] = [];
@@ -252,6 +320,7 @@ export function collectNews(input: CollectInput): CollectResult {
       publishedAt: first,
       summary: text(l.description),
       imageUrl: image(l.thumbnailUrl),
+      newSinceLast: true,
       membersOnly: l.isPremium === true || (premiums.length > 0 && freeCount === 0),
       newArticleCount: 0,
       articleCount: premiums.length,
@@ -288,6 +357,7 @@ export function collectNews(input: CollectInput): CollectResult {
           publishedAt,
           summary: "",
           imageUrl: image(a.thumbnailUrl),
+          newSinceLast: true,
           membersOnly: true,
           lessonTitle: a.lessonTitle ?? null,
           articles: [],
@@ -310,6 +380,7 @@ export function collectNews(input: CollectInput): CollectResult {
       publishedAt,
       summary: text(a.excerpt),
       imageUrl: image(a.thumbnailUrl),
+      newSinceLast: true,
       membersOnly: a.isPremium === true,
       lessonTitle: a.lessonTitle ?? null,
     });
@@ -337,6 +408,7 @@ export function collectNews(input: CollectInput): CollectResult {
         publishedAt: new Date(toMs(p.publishedAt)!).toISOString(),
         summary: text(p.summary),
         imageUrl: image(p.thumbnailUrl),
+        newSinceLast: true,
         membersOnly: kind === "blog" ? false : p.isPremium === true,
       });
     }
@@ -373,34 +445,106 @@ export function collectNews(input: CollectInput): CollectResult {
     });
   }
 
+  // 前のお知らせに載せたものを外す
+  const sentUrls = input.sentUrls ?? null;
+  const warnings: string[] = [];
+  const alreadySent: CollectResult["alreadySent"] = { count: 0, items: [] };
+  let candidates = items;
+  if (sentUrls === null) {
+    warnings.push("過去のお知らせの文面が読めない（Supabase の鍵が無い）ため、前に載せたものを外せていません。載せる前に過去の号と見比べてください");
+  } else {
+    candidates = [];
+    for (const it of items) {
+      const sentAt = sentAtOf(it, sentUrls);
+      if (sentAt) {
+        alreadySent.items.push({ kind: it.kind, title: it.title, url: it.url, sentAt: sentAt.toISOString() });
+      } else {
+        candidates.push(it);
+      }
+    }
+    alreadySent.count = alreadySent.items.length;
+  }
+
   // 並び: レッスン → イベント → そのほか（それぞれ新しい順。イベントは開催の早い順）
   const order: Record<NewsItemKind, number> = { lesson: 0, event: 1, article: 2, guide: 3, story: 4, blog: 5 };
-  items.sort((x, y) => {
+  candidates.sort((x, y) => {
     if (order[x.kind] !== order[y.kind]) return order[x.kind] - order[y.kind];
     if (x.kind === "event") return (toMs(x.eventStartAt) ?? Infinity) - (toMs(y.eventStartAt) ?? Infinity);
     return (toMs(y.publishedAt) ?? 0) - (toMs(x.publishedAt) ?? 0);
   });
 
-  const counts: Record<NewsItemKind, number> = { lesson: 0, article: 0, guide: 0, blog: 0, story: 0, event: 0 };
-  for (const it of items) counts[it.kind] += 1;
-  const { enough, reason } = judgeEnough(counts, items.length);
-  return { since: since.toISOString(), now: now.toISOString(), enough, reason, counts, items, untrusted };
+  const counts = zeroCounts();
+  const freshCounts = zeroCounts();
+  for (const it of candidates) {
+    counts[it.kind] += 1;
+    if (it.newSinceLast) freshCounts[it.kind] += 1;
+  }
+  const freshTotal = Object.values(freshCounts).reduce((a, b) => a + b, 0);
+  const { enough, reason } = judgeEnough(freshCounts, freshTotal);
+  return {
+    since: since.toISOString(),
+    now: now.toISOString(),
+    enough,
+    reason,
+    counts,
+    freshCounts,
+    items: candidates,
+    alreadySent,
+    warnings,
+    untrusted,
+  };
 }
 
-/** 送れる量がたまったか（新しいレッスンか、開催中・これからのイベントが1つ以上、かつ項目が合わせて3つ以上） */
+function zeroCounts(): Record<NewsItemKind, number> {
+  return { lesson: 0, article: 0, guide: 0, blog: 0, story: 0, event: 0 };
+}
+
+/**
+ * 項目がもう前のお知らせに載っていれば、その書き出しの時刻。
+ * 前からあるレッスンに足された記事のまとめは、記事ごとに見る: 記事の URL が載っている、
+ * またはレッスンの URL がその記事の公開より後の号に載っている記事を外し、残りが無ければまとめごと外す
+ */
+function sentAtOf(item: NewsItem, sentUrls: Map<string, Date>): Date | null {
+  if (item.kind === "article" && item.articles) {
+    const lessonSentAt = sentUrls.get(normalizeBonoUrl(item.url) ?? "") ?? null;
+    let latest: Date | null = null;
+    const remaining = item.articles.filter((a) => {
+      const own = sentUrls.get(normalizeBonoUrl(a.url) ?? "") ?? null;
+      const viaLesson = lessonSentAt && lessonSentAt.getTime() >= Date.parse(a.publishedAt) ? lessonSentAt : null;
+      const at = own ?? viaLesson;
+      if (at && (!latest || at > latest)) latest = at;
+      return !at;
+    });
+    if (remaining.length === 0) return latest;
+    if (remaining.length !== item.articles.length) {
+      // 一部だけ載せ済み: まだの記事だけを残す
+      item.articles = remaining;
+      item.summary = `「${item.title}」に${remaining.length}本の記事が増えました`;
+      item.membersOnly = remaining.every((a) => a.membersOnly);
+      item.publishedAt = remaining.map((a) => a.publishedAt).sort().at(-1) ?? item.publishedAt;
+    }
+    return null;
+  }
+  return sentUrls.get(normalizeBonoUrl(item.url) ?? "") ?? null;
+}
+
+/**
+ * 送れる量がたまったか（前回より後に公開され、まだ載せていない項目だけで数える。
+ * 新しいレッスンか新しく公開されたイベントが1つ以上、かつ項目が合わせて3つ以上）
+ */
 export function judgeEnough(
   counts: Record<NewsItemKind, number>,
   total: number,
 ): { enough: boolean; reason: string } {
   const anchor = counts.lesson + counts.event;
   if (anchor === 0) {
-    return { enough: false, reason: "新しいレッスンも、開催中・これからのイベントもないため見送り" };
+    return { enough: false, reason: "前回より後に公開された新しいレッスンもイベントもないため見送り" };
   }
   if (total < ENOUGH_MIN_ITEMS) {
-    return { enough: false, reason: `項目が${total}つで、目安の${ENOUGH_MIN_ITEMS}つに届かないため見送り` };
+    return { enough: false, reason: `前回より後に公開された項目が${total}つで、目安の${ENOUGH_MIN_ITEMS}つに届かないため見送り` };
   }
   return {
     enough: true,
-    reason: `新しいレッスン${counts.lesson}つ・イベント${counts.event}つを含め、項目が${total}つあるため送れる`,
+    reason: `前回より後に公開された項目が、新しいレッスン${counts.lesson}つ・イベント${counts.event}つを含めて${total}つあるため送れる`,
   };
 }

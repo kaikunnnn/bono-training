@@ -5,8 +5,11 @@ import {
   collectNews,
   contentUrl,
   eventState,
+  bonoUrlsInBody,
   judgeEnough,
   lessonFirstPublishedAt,
+  normalizeBonoUrl,
+  sentUrlsFromCampaigns,
   type CollectInput,
   type RawEvent,
 } from "@/lib/news-mail/collect";
@@ -191,5 +194,126 @@ describe("URL", () => {
     expect(contentUrl("story", "a")).toBe("https://www.bo-no.design/stories/a");
     expect(contentUrl("event", "a")).toBe("https://www.bo-no.design/events/a");
     expect(contentUrl("event", " ")).toBeNull();
+  });
+});
+
+describe("URL の正規化", () => {
+  it("クエリ・#・末尾の / を除き、www の有無・http をそろえる。BONO 以外は null", () => {
+    const want = "https://www.bo-no.design/lessons/abc";
+    expect(normalizeBonoUrl("https://www.bo-no.design/lessons/abc?from=email_news")).toBe(want);
+    expect(normalizeBonoUrl("https://bo-no.design/lessons/abc/")).toBe(want);
+    expect(normalizeBonoUrl("http://www.bo-no.design/lessons/abc#x")).toBe(want);
+    expect(normalizeBonoUrl("https://example.com/lessons/abc")).toBeNull();
+    expect(normalizeBonoUrl("not a url")).toBeNull();
+  });
+
+  it("日本語の slug は、そのままでも %エンコードでも同じになる。サイトの URL（contentUrl）とも一致する", () => {
+    const raw = normalizeBonoUrl("https://www.bo-no.design/guide/はじめて");
+    expect(raw).toBe(normalizeBonoUrl(`https://www.bo-no.design/guide/${encodeURIComponent("はじめて")}`));
+    expect(raw).toBe(normalizeBonoUrl(contentUrl("guide", "はじめて")!));
+  });
+
+  it("本文のリンク記法とそのまま書いた URL の両方から集める（BONO の URL だけ）", () => {
+    const body = "[レッスン](https://www.bo-no.design/lessons/a?from=email_news)\n\nhttps://bo-no.design/events/b/ と https://example.com/x";
+    expect(bonoUrlsInBody(body).sort()).toEqual([
+      "https://www.bo-no.design/events/b",
+      "https://www.bo-no.design/lessons/a",
+    ]);
+  });
+});
+
+describe("前のお知らせに載せたものを外す", () => {
+  const SENT_AT = new Date("2026-11-23T08:00:00+09:00");
+
+  it("同じ URL の項目は外し、alreadySent に件数と項目を出す", () => {
+    const sentUrls = sentUrlsFromCampaigns([
+      { body: "[もくもく会](https://www.bo-no.design/events/sooner?from=email_news)", enqueuedAt: SENT_AT },
+    ]);
+    const r = collectNews(
+      input({
+        sentUrls,
+        events: [
+          event({ _id: "e1", slug: "sooner", eventStartAt: "2026-12-09T10:00:00Z" }),
+          event({ _id: "e2", slug: "later", eventStartAt: "2026-12-16T10:00:00Z" }),
+        ],
+      }),
+    );
+    expect(r.items.map((i) => i.url)).toEqual(["https://www.bo-no.design/events/later"]);
+    expect(r.alreadySent).toEqual({
+      count: 1,
+      items: [{ kind: "event", title: "もくもく会", url: "https://www.bo-no.design/events/sooner", sentAt: SENT_AT.toISOString() }],
+    });
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("過去の文面が読めない（sentUrls が null）ときは外さず、warnings に書く", () => {
+    const r = collectNews(input({ sentUrls: null, events: [event({ slug: "sooner", eventStartAt: "2026-12-09T10:00:00Z" })] }));
+    expect(r.items).toHaveLength(1);
+    expect(r.alreadySent.count).toBe(0);
+    expect(r.warnings[0]).toContain("外せていません");
+  });
+
+  it("足された記事のまとめは記事ごとに見る。記事の URL か、記事の公開より後の号に載ったレッスンの URL があれば外す", () => {
+    const lesson = { lessonId: "old", lessonTitle: "前からあるレッスン", lessonSlug: "old" };
+    const articles = [
+      { _id: "a1", title: "前の号に載せた記事", slug: "a1", publishedAt: "2026-11-24T00:00:00Z", ...lesson },
+      { _id: "a2", title: "レッスンの案内の前に出た記事", slug: "a2", publishedAt: "2026-11-25T00:00:00Z", ...lesson },
+      { _id: "a3", title: "レッスンの案内の後に出た記事", slug: "a3", publishedAt: "2026-11-30T00:00:00Z", ...lesson },
+    ];
+    const sentUrls = sentUrlsFromCampaigns([
+      { body: "https://www.bo-no.design/contents/a1", enqueuedAt: new Date("2026-11-24T12:00:00Z") },
+      { body: "[レッスン](https://www.bo-no.design/lessons/old)", enqueuedAt: new Date("2026-11-27T00:00:00Z") },
+    ]);
+    const r = collectNews(input({ sentUrls, articles }));
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0].articles?.map((a) => a.title)).toEqual(["レッスンの案内の後に出た記事"]);
+    expect(r.items[0].summary).toContain("1本");
+    // 全部載せ済みなら、まとめごと外す
+    const all = sentUrlsFromCampaigns([{ body: "https://www.bo-no.design/lessons/old", enqueuedAt: new Date("2026-12-01T00:00:00Z") }]);
+    const r2 = collectNews(input({ sentUrls: all, articles }));
+    expect(r2.items).toHaveLength(0);
+    expect(r2.alreadySent.count).toBe(1);
+  });
+});
+
+describe("送れる量は、前回より後に公開されたまだ載せていない項目だけで数える", () => {
+  const guides = [
+    { _id: "g1", title: "読みもの1", slug: "g1", publishedAt: "2026-11-25T00:00:00Z" },
+    { _id: "g2", title: "読みもの2", slug: "g2", publishedAt: "2026-11-26T00:00:00Z" },
+  ];
+
+  it("前回以前に公開されたこれからのイベントは一覧に載るが、数えない", () => {
+    const r = collectNews(
+      input({ sentUrls: new Map(), guides, events: [event({ slug: "old-pub", eventStartAt: "2026-12-09T10:00:00Z" })] }),
+    );
+    expect(r.items.map((i) => i.kind)).toEqual(["event", "guide", "guide"]);
+    expect(r.counts.event).toBe(1);
+    expect(r.freshCounts).toMatchObject({ event: 0, guide: 2 });
+    expect(r.enough).toBe(false);
+  });
+
+  it("前回より後に公開されたイベントなら数える", () => {
+    const r = collectNews(
+      input({
+        sentUrls: new Map(),
+        guides,
+        events: [event({ slug: "new-pub", eventStartAt: "2026-12-09T10:00:00Z", publishedAt: "2026-11-26T00:00:00Z" })],
+      }),
+    );
+    expect(r.freshCounts.event).toBe(1);
+    expect(r.enough).toBe(true);
+  });
+
+  it("前の号に載せた項目は数えない（外したぶん目安に届かなくなる）", () => {
+    const sentUrls = sentUrlsFromCampaigns([{ body: "https://www.bo-no.design/guide/g1", enqueuedAt: new Date("2026-11-25T12:00:00Z") }]);
+    const r = collectNews(
+      input({
+        sentUrls,
+        guides,
+        events: [event({ slug: "new-pub", eventStartAt: "2026-12-09T10:00:00Z", publishedAt: "2026-11-26T00:00:00Z" })],
+      }),
+    );
+    expect(r.freshCounts).toMatchObject({ event: 1, guide: 1 });
+    expect(r.enough).toBe(false);
   });
 });
