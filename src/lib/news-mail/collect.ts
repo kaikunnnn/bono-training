@@ -470,7 +470,7 @@ export function collectNews(input: CollectInput): CollectResult {
   const alreadySent: CollectResult["alreadySent"] = { count: 0, items: [] };
   let candidates = items;
   if (sentUrls === null) {
-    warnings.push("過去のお知らせの文面が読めない（Supabase の鍵が無い）ため、前に載せたものを外せていません。載せる前に過去の号と見比べてください");
+    warnings.push("過去のお知らせの文面が読めない（鍵も送った号の控えのフォルダも無い）ため、前に載せたものを外せていません。載せる前に過去の号と見比べてください");
   } else {
     candidates = [];
     for (const it of items) {

@@ -2,14 +2,15 @@
  * コマンド A（#366。毎週オーナーが `!` で実行する）:
  *   下書きの登録（または --replace で上書き）→ 見るための承認（版番号つき）→ オーナーにだけ実物 → 全員なら何人かを表示 → コマンド B を出す
  *
- *   bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/prepare.ts <下書き.md> [--replace] --production'
+ *   cd /Users/kaitakumi/Documents/bono-training && npx tsx scripts/news-mail/prepare.ts <下書き.md> [--replace] --production
  *
- * - 本番の鍵（.env.local）はオーナーの手元だけで使う。エージェントは実行しない
+ * - 本番の鍵は --keys-file（既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）から読む。エージェントは実行しない
  * - オーナーにだけ実物を送るのは、本番の受け口 /api/member-mail/owner-preview を CRON_SECRET で叩く
- *   （--site で向け先を変えられる。例: --site http://localhost:3000）
+ *   （向け先は鍵のファイルの NEWS_MAIL_SITE_ORIGIN か --site。既定 https://www.bo-no.design）
  * - 全員に送る許可はしない。最後に出すコマンド B（decide.ts release）をオーナーが確かめてから実行する
  */
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { SITE_ORIGIN } from "../../src/lib/news-mail/collect";
 import {
   commandB,
@@ -22,12 +23,11 @@ import {
   releaseSql,
 } from "../../src/lib/news-mail/draft";
 import { registerDraft } from "./draft-db";
-import { argValue, supabaseFromEnv } from "./supabase-env";
+import { argValue, loadNewsMailEnv, supabaseFromEnv } from "./supabase-env";
 
 const argv = process.argv.slice(2);
 const file = argv.find((a) => !a.startsWith("--") && a !== argValue(argv, "--site"));
 const replace = argv.includes("--replace");
-const site = argValue(argv, "--site") || SITE_ORIGIN;
 
 async function main() {
   if (!file) throw new Error("下書きのファイルを渡してください");
@@ -38,6 +38,8 @@ async function main() {
     console.log(`検査: 通りません（${block}）。文面を直してください。`);
     process.exit(2);
   }
+  loadNewsMailEnv(argv);
+  const site = argValue(argv, "--site") || process.env.NEWS_MAIL_SITE_ORIGIN || SITE_ORIGIN;
   const { client, target } = supabaseFromEnv(argv, { required: true });
 
   // 1. 登録（または上書き）
@@ -46,7 +48,7 @@ async function main() {
     console.log(
       `news の下書きがすでにあります（${target}）: ${reg.draft.id}「${reg.draft.subject}」版 ${reg.draft.contentVersion}\n` +
         "この文面に取り替えるなら --replace を付けて実行し直してください。前の下書きを見送るなら:\n" +
-        commandClose({ cwd: process.cwd(), campaignId: reg.draft.id }),
+        commandClose({ campaignId: reg.draft.id }),
     );
     process.exit(3);
   }
@@ -86,11 +88,11 @@ async function main() {
 
   console.log(`
 ── 届いた実物を確かめてから、全員に送るならコマンド B（送り始め ${jstIso(sendAt)}＝次の月曜 8:00）──
-${commandB({ cwd: process.cwd(), campaignId: id, contentVersion, sendAt })}
-（SQL エディタで行うとき: ${releaseSql(id, contentVersion, sendAt)}）
+${commandB({ campaignId: id, contentVersion, sendAt, draftPath: resolve(file) })}
+（許可が通ると、この文面ファイルを送った号の控えに写します。SQL エディタで許可したときは控えが残らないので、collect の除外が効きません: ${releaseSql(id, contentVersion, sendAt)}）
 ※ 全員に届くのは、全体と news のスイッチが all のときだけ。月〜水の朝に分けて送ります
 ── 今週は見送るなら ──
-${commandClose({ cwd: process.cwd(), campaignId: id })}`);
+${commandClose({ campaignId: id })}`);
 }
 
 main().catch((error) => {

@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { commandA, defaultLabel, draftBlockReason, nextMondayEightJst, parseDraftFile } from "../../src/lib/news-mail/draft";
 import { registerDraft } from "./draft-db";
-import { supabaseFromEnv } from "./supabase-env";
+import { loadNewsMailEnv, supabaseFromEnv } from "./supabase-env";
 
 const argv = process.argv.slice(2);
 const file = argv.find((a) => !a.startsWith("--"));
@@ -40,11 +40,12 @@ async function main() {
   if (dryRun) {
     console.log(`--dry-run なので登録しません。
 ── オーナーが実行するコマンド A（登録 → 見るための承認 → オーナーにだけ実物 → 全員なら何人か）──
-${commandA({ cwd: process.cwd(), draftPath: resolve(file), replace })}
-（前の下書きが残っていて取り替えるときは --replace を付けたものを使う）`);
+${commandA({ draftPath: resolve(file), replace })}
+（オーナーの本体のチェックアウトを git pull してから。前の下書きが残っていて取り替えるときは --replace を付けたものを使う）`);
     return;
   }
 
+  loadNewsMailEnv(argv);
   const { client, target } = supabaseFromEnv(argv, { required: true });
   const result = await registerDraft(client!, draft, { replace });
   if (result.kind === "exists") {

@@ -67,21 +67,24 @@ describe("次の月曜 8:00（日本時間）", () => {
 describe("オーナーに渡すコマンド（エージェントは本番の鍵を持たない。オーナーが ! で実行する2本）", () => {
   const ID = "11111111-1111-4111-8111-111111111111";
 
-  it("コマンド A: 下書きファイルを渡して prepare.ts（.env.local を読み込む・--replace は明示したときだけ）", () => {
-    expect(commandA({ cwd: "/work/bono", draftPath: "/work/drafts/12-7.md" })).toBe(
-      "! cd '/work/bono' && bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/prepare.ts '\\''/work/drafts/12-7.md'\\'' --production'",
+  it("コマンド A: 本体のチェックアウトに cd して prepare.ts（鍵は --keys-file の既定のファイル。--replace は明示したときだけ）", () => {
+    expect(commandA({ draftPath: "/work/drafts/12-7.md" })).toBe(
+      "! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/prepare.ts '/work/drafts/12-7.md' --production",
     );
-    expect(commandA({ cwd: "/w", draftPath: "/d.md", replace: true })).toContain("prepare.ts '\\''/d.md'\\'' --replace --production");
+    expect(commandA({ draftPath: "/d.md", replace: true })).toContain("prepare.ts '/d.md' --replace --production");
+    expect(commandA({ draftPath: "/d.md" })).not.toContain(".env.local");
   });
 
-  it("コマンド B: 版番号つき・送り始めは時差つきの日時（次の月曜 8:00 日本時間）", () => {
+  it("コマンド B: 版番号つき・送り始めは時差つきの日時・控えに写す文面ファイルつき", () => {
     const sendAt = new Date("2026-12-06T23:00:00Z");
     expect(jstIso(sendAt)).toBe("2026-12-07T08:00:00+09:00");
-    expect(commandB({ cwd: "/work/bono", campaignId: ID, contentVersion: 2, sendAt })).toBe(
-      `! cd '/work/bono' && bash -c 'set -a; source .env.local; set +a; npx tsx scripts/news-mail/decide.ts release --campaign ${ID} --version 2 --at 2026-12-07T08:00:00+09:00 --production'`,
+    expect(commandB({ campaignId: ID, contentVersion: 2, sendAt, draftPath: "/work/drafts/12-7.md" })).toBe(
+      `! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/decide.ts release --campaign ${ID} --version 2 --at 2026-12-07T08:00:00+09:00 --file '/work/drafts/12-7.md' --production`,
     );
     expect(releaseSql(ID, 2, sendAt)).toBe(`SELECT public.member_mail_release_campaign('${ID}', 2, '2026-12-07T08:00:00+09:00');`);
-    expect(commandClose({ cwd: "/w", campaignId: ID })).toContain(`decide.ts close --campaign ${ID} --production`);
+    expect(commandClose({ campaignId: ID })).toBe(
+      `! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/decide.ts close --campaign ${ID} --production`,
+    );
   });
 
   it("--at は時差つきの ISO だけ受け付ける", () => {

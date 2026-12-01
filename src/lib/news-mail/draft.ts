@@ -94,31 +94,48 @@ export function jstIso(at: Date): string {
 /** decide.ts の --at に受け付ける形（時差つきの ISO だけ。時差の無い日時は日本時間か UTC か分からないので断る） */
 export const ZONED_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** .env.local の鍵を読み込んで、オーナーが `!` で貼って実行する形にする（本番の書き込みはオーナーが手で行う決まり） */
+/**
+ * オーナーが本番で使うチェックアウト（マージ後に git pull したもの）。コマンド A/B はここに cd して実行する。
+ * 本番の鍵はリポジトリの .env.local ではなく、--keys-file（既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）から読む
+ */
+export const MAIN_CHECKOUT = "/Users/kaitakumi/Documents/bono-training";
+
 function ownerBang(cwd: string, inner: string): string {
-  return `! cd ${shellQuote(cwd)} && bash -c ${shellQuote(`set -a; source .env.local; set +a; ${inner}`)}`;
+  return `! cd ${shellQuote(cwd)} && ${inner}`;
 }
 
 /**
  * コマンド A（毎週・オーナーが実行）: 下書きの登録（--replace で上書き）→ 見るための承認 → オーナーにだけ実物 → 全員なら何人か。
  * 最後にコマンド B を出す
  */
-export function commandA(input: { cwd: string; draftPath: string; replace?: boolean }): string {
+export function commandA(input: { cwd?: string; draftPath: string; replace?: boolean }): string {
   const replace = input.replace ? " --replace" : "";
-  return ownerBang(input.cwd, `npx tsx scripts/news-mail/prepare.ts ${shellQuote(input.draftPath)}${replace} --production`);
-}
-
-/** コマンド B（毎週・オーナーが実行）: 全員に送る許可（版番号つき・次の送る枠） */
-export function commandB(input: { cwd: string; campaignId: string; contentVersion: number; sendAt: Date }): string {
   return ownerBang(
-    input.cwd,
-    `npx tsx scripts/news-mail/decide.ts release --campaign ${input.campaignId} --version ${input.contentVersion} --at ${jstIso(input.sendAt)} --production`,
+    input.cwd ?? MAIN_CHECKOUT,
+    `npx tsx scripts/news-mail/prepare.ts ${shellQuote(input.draftPath)}${replace} --production`,
   );
 }
 
-/** 見送りで閉じるコマンド（オーナーにだけ実物を送ったあとでも閉じられる） */
-export function commandClose(input: { cwd: string; campaignId: string }): string {
-  return ownerBang(input.cwd, `npx tsx scripts/news-mail/decide.ts close --campaign ${input.campaignId} --production`);
+/**
+ * コマンド B（毎週・オーナーが実行）: 全員に送る許可（版番号つき・次の送る枠）。
+ * 許可が通ったら、文面ファイル（--file）を送った号の控えのフォルダへ写す
+ */
+export function commandB(input: {
+  cwd?: string;
+  campaignId: string;
+  contentVersion: number;
+  sendAt: Date;
+  draftPath: string;
+}): string {
+  return ownerBang(
+    input.cwd ?? MAIN_CHECKOUT,
+    `npx tsx scripts/news-mail/decide.ts release --campaign ${input.campaignId} --version ${input.contentVersion} --at ${jstIso(input.sendAt)} --file ${shellQuote(input.draftPath)} --production`,
+  );
+}
+
+/** 見送りで閉じるコマンド（オーナーにだけ実物を送ったあとでも閉じられる。控えにあれば消す） */
+export function commandClose(input: { cwd?: string; campaignId: string }): string {
+  return ownerBang(input.cwd ?? MAIN_CHECKOUT, `npx tsx scripts/news-mail/decide.ts close --campaign ${input.campaignId} --production`);
 }
 
 /** SQL エディタで同じことをするとき（コマンド B の代わり） */
