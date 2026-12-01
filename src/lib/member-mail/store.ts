@@ -80,6 +80,9 @@ function mapCampaign(row: DbRow): Campaign {
     body: (row.body as string) ?? "",
     contentVersion: Number(row.content_version),
     approvedVersion: row.approved_version === null || row.approved_version === undefined ? null : Number(row.approved_version),
+    // 列が無い（マイグレーション前）なら null＝全員には送らない（#366）
+    releaseVersion: row.release_version === null || row.release_version === undefined ? null : Number(row.release_version),
+    closedAt: toDate(row.closed_at),
     scheduledAt: toDate(row.scheduled_at),
     enqueuedAt: toDate(row.enqueued_at),
     // 列が無い（マイグレーション前）・値が知らないものなら1回分の文面として扱う
@@ -236,9 +239,14 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .order("scheduled_at", { ascending: true })
         .limit(20);
       if (error) fail("campaign list", error);
-      // 常設の文面（standing_key あり）は listStandingCampaigns で別に扱う。
-      // 列名で絞ると、マイグレーション前に動いたとき weekly まで止まるので、読んだあとに外す
-      return (data ?? []).map((r) => mapCampaign(r as DbRow)).filter((c) => !c.standingKey);
+      // 読んだあとに2つを外す（列名で絞ると、列が無いときに読み出し自体が失敗して cron 全体が 500 になるため）:
+      // - 常設の文面（standing_key あり）は listStandingCampaigns で別に扱う
+      // - 全員に送る許可（release_version）が無い文面（#366。許可のときに scheduled_at を入れる決まり）
+      // ★release_version の列が無い（20261201000000 のマイグレーション前）と、どの行も releaseVersion が null になり、
+      //   1回分の文面はすべて拾われない（weekly も含めて送らない側に倒れる）。マイグレーションを先に当てること
+      return (data ?? [])
+        .map((r) => mapCampaign(r as DbRow))
+        .filter((c) => !c.standingKey && (c.releaseVersion ?? null) !== null && !c.closedAt);
     },
 
     async listStandingCampaigns(now) {
@@ -541,9 +549,10 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       return inserted;
     },
 
-    async listDueDeliveryIds(now, limit, campaignIds) {
+    async listDueDeliveryIds(now, limit, campaignIds, kinds) {
       if (limit <= 0) return [];
       if (campaignIds && campaignIds.length === 0) return [];
+      if (kinds && kinds.length === 0) return [];
       const nowIso = now.toISOString();
       let queuedQuery = client
         .from(DELIVERIES)
@@ -551,6 +560,7 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .eq("status", "queued")
         .lte("next_attempt_at", nowIso);
       if (campaignIds) queuedQuery = queuedQuery.in("campaign_id", campaignIds as string[]);
+      if (kinds) queuedQuery = queuedQuery.in("kind", kinds as string[]);
       const queued = await queuedQuery.order("next_attempt_at", { ascending: true }).limit(limit);
       if (queued.error) fail("due list", queued.error);
       const ids = (queued.data ?? []).map((r) => r.id as string);
@@ -561,9 +571,23 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .eq("status", "processing")
         .lt("locked_until", nowIso);
       if (campaignIds) expiredQuery = expiredQuery.in("campaign_id", campaignIds as string[]);
+      if (kinds) expiredQuery = expiredQuery.in("kind", kinds as string[]);
       const expired = await expiredQuery.limit(limit - ids.length);
       if (expired.error) fail("due list", expired.error);
       return ids.concat((expired.data ?? []).map((r) => r.id as string));
+    },
+
+    async listOwnerDeliveries(campaignId, contentVersion, userIds) {
+      if (userIds.length === 0) return [];
+      const { data, error } = await client
+        .from(DELIVERIES)
+        .select("id, status")
+        .eq("campaign_id", campaignId)
+        .eq("audience", "owner")
+        .eq("content_version", contentVersion)
+        .in("user_id", userIds as string[]);
+      if (error) fail("owner delivery list", error);
+      return (data ?? []).map((r) => ({ id: r.id as string, status: r.status as DeliveryStatus }));
     },
 
     async claim(id, now, lockedUntil, token) {

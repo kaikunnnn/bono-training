@@ -36,6 +36,8 @@ const AUDIENCE_LINE: Record<MailKind, string> = {
   renewal: "このメールは、BONOの会員の方にお送りしています。",
   signup: "このメールは、BONOにご登録いただいた方にお送りしています。",
   winback: "このメールは、以前BONOをご利用いただいた方にお送りしています。",
+  // 当面は課金中の会員だけに送る（#366。登録だけの人に広げるときは、人ごとに出し分ける＝スライス5）
+  news: "このメールは、BONOの会員の方にお送りしています。",
 };
 
 export const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
@@ -58,6 +60,20 @@ export function getCampaignBlockReason(campaign: Campaign): string | null {
     if (m[1].toLowerCase() !== "https") return "message_non_https_url";
   }
   if (/\b(javascript|data|vbscript):/i.test(campaign.body)) return "message_non_https_url";
+  return null;
+}
+
+/**
+ * 全員（audience=all）に送れない理由（#366）。null なら全員に送ってよい。
+ * 1回分の文面は、承認（見るため）に加えて「全員に送る許可」（release_version）が今の版に付いているときだけ全員に送る。
+ * 常設の文面（standingKey あり）は見ない（文面ごとのスイッチ standing_mode で上げる今の決まりのまま）。
+ * 承認の検査（getCampaignBlockReason）とは別に呼ぶ。オーナーだけに送るときは呼ばない
+ */
+export function getReleaseBlockReason(campaign: Campaign): string | null {
+  if (isStandingKey(campaign.standingKey)) return null;
+  if (campaign.closedAt) return "message_closed";
+  const released = campaign.releaseVersion ?? null;
+  if (released === null || released !== campaign.contentVersion) return "message_not_released";
   return null;
 }
 

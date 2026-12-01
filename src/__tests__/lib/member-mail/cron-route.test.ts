@@ -88,6 +88,20 @@ describe("GET /api/cron/member-mail", () => {
     expect(mail.sent.filter((m) => m.subject === ONBOARDING_DAY2_COPY.subject)).toHaveLength(1);
   });
 
+  it("許可の前の news の文面は、送り始めの時刻があって種類が all でも、cron の入口から全員分を書き出さない（#366）", async () => {
+    store.kindModes.news = "all";
+    store.campaigns.set(
+      "n-1",
+      approvedCampaign({ id: "n-1", kind: "news", releaseVersion: null, scheduledAt: new Date("2026-11-24T08:00:00+09:00") }),
+    );
+    const { GET } = await import("@/app/api/cron/member-mail/route");
+    const res = await GET(request("?run=8"));
+    expect(res.status).toBe(200);
+    expect(store.deliveries.filter((d) => d.campaignId === "n-1")).toHaveLength(0);
+    expect(store.campaigns.get("n-1")!.enqueuedAt).toBeNull();
+    expect(mail.sent.some((m) => m.tags.some((t) => t.value === "news"))).toBe(false);
+  });
+
   it("CRON_SECRET が無いと何もしない", async () => {
     const { GET } = await import("@/app/api/cron/member-mail/route");
     const res = await GET(new NextRequest("https://www.bo-no.design/api/cron/member-mail?only=standing"));

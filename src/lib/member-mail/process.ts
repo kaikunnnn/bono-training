@@ -14,11 +14,13 @@
  * - タイムアウト・5xx・応答不明 → needs_review（自動で送り直さない）。Resend が番号を覚えるのは24時間だけなので、本当の守りは記録の一意制約
  * - スイッチ・承認・配信停止・届かない・週の上限・契約は、送る1通ごとに読み直す（すぐ止まる）
  * - 承認の印がない文面は、どのモードでも送らない
+ * - 1回分の文面を全員に送るのは、承認に加えて「全員に送る許可」（release_version）が今の版にあるときだけ（#366）。
+ *   承認だけならオーナーにだけ送れる（sendOwnerPreview で、その文面だけをすぐ送る）
  * - ログ・記録・通知にメールアドレスを出さない（行IDと理由コードだけ）
  * - 30分相談を予約した人（327-F・targets.ts の CONSULT_BOOKED_EXCLUDED_KEYS の文面）は、選ぶときと送る直前の両方で外す
  */
-import { getCampaignBlockReason, renderMail, unsubscribeHeaders } from "./content";
-import { isWithinSendWindow, jstDayStart, jstWeekStart } from "./dates";
+import { getCampaignBlockReason, getReleaseBlockReason, renderMail, unsubscribeHeaders } from "./content";
+import { isWithinSendWindow, jstDayStart, jstWeekStart, nextMondayEightJst } from "./dates";
 import type { LessonIndex } from "./learned";
 import { peopleLines, reasonLabel } from "./member-labels";
 import type { MailOpsPeople, NotifyMailOps } from "./ops-alert";
@@ -158,7 +160,13 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
   const settings = await store.getSettings();
   if (!settings) return { outcome: "off" };
   const mode = effectiveMode(settings.mode, await store.getKindMode(campaign.kind));
-  if (mode === "off") return { outcome: "off" };
+  // 全員に送る許可があるのに、スイッチが all 未満で全員に書き出さない文面は、文面ごとに1件知らせる（#366。
+  // 送り始めから7日を過ぎると拾われなくなるため、黙って期限切れにしない）。count のときは人数のお知らせに書き足す
+  const releasedButHeld = !campaign.enqueuedAt && mode !== "all" && isReleasedForAll(campaign);
+  if (mode === "off") {
+    if (releasedButHeld) await notifyReleasedButHeld(deps, campaign, mode);
+    return { outcome: "off" };
+  }
 
   const def = TARGETS[campaign.kind];
   if (!def) return { outcome: "unsupported_kind" };
@@ -177,7 +185,10 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
         ...prefixKeys("excluded_", count.excluded),
         cancel_scheduled: count.cancelScheduled,
       },
-      note: blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
+      note: [
+        blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
+        releasedButHeld ? releasedButHeldNote(campaign, mode, now) : "",
+      ].join(""),
       people: await selectionPeople(deps, selection, "送るとしたら"),
     });
     logEvent("counted", { campaignId: campaign.id, willSend: count.willSend });
@@ -204,12 +215,23 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
       contentVersion: campaign.contentVersion,
     }));
     const inserted = rows.length > 0 ? await store.insertDeliveries(rows) : 0;
+    if (releasedButHeld) await notifyReleasedButHeld(deps, campaign, mode);
     logEvent("enqueued_owner", { campaignId: campaign.id, inserted });
     return { outcome: "enqueued", audience: "owner", inserted };
   }
 
   // all: 対象の書き出しは1回だけ（毎回足すと、あとから入った人に古い号が届くため）
   if (campaign.enqueuedAt) return { outcome: "already_enqueued" };
+  // 全員に送るのは「全員に送る許可」が今の版にあるときだけ（#366。承認は見るための印で、それだけでは全員に送らない）
+  const releaseReason = getReleaseBlockReason(campaign);
+  if (releaseReason) {
+    await deps.notifyOps({
+      title: `全員に送る許可がまだ無いため送りません（${campaign.label}）`,
+      counts: { [releaseReason]: 1 },
+    });
+    logEvent("prepare_blocked", { campaignId: campaign.id, reason: releaseReason });
+    return { outcome: "blocked", reason: releaseReason };
+  }
   const selection = await selectTargets(store, def, campaign.id, now);
   const count = summarize(campaign.kind, mode, true, selection, now);
   const rows: NewDelivery[] = selection.included.map((c) => ({
@@ -368,6 +390,74 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   return { outcome: "enqueued", audience: "all", inserted, count };
 }
 
+/** 1回分の文面が、承認と全員に送る許可の両方を今の版に持っているか */
+function isReleasedForAll(campaign: Campaign): boolean {
+  return getCampaignBlockReason(campaign) === null && getReleaseBlockReason(campaign) === null;
+}
+
+/** 許可した文面が拾われなくなる時刻（送り始めから7日。store.ts の DUE_WINDOW_MS と同じ） */
+const RELEASE_WINDOW_MS = 7 * DAY_MS;
+
+/**
+ * 1回分の文面を拾う（書き出す）定期の実行（vercel.json と合わせる。日本時間）。
+ * 月・火は 8/9/10 時のいつもの回。水曜の 8/9/10 時は news だけ拾って送る（#366。月〜水の3日で送り切るため）
+ */
+export const ONE_OFF_RUN_HOURS_JST = [8, 9, 10] as const;
+export function oneOffRunWeekdaysJst(kind: MailKind): readonly number[] {
+  return kind === "news" ? [1, 2, 3] : [1, 2];
+}
+/** cron は数十秒遅れて動くことがあるので、7日の窓の終わりぎりぎりの回は数えない */
+const PICKUP_MARGIN_MS = 10 * 60 * 1000;
+
+/**
+ * 許可した文面が、送り始めから7日の窓のうちで実際に拾われる最後の実行の時刻（無ければ null）。
+ * 運用通知の「いつまでに all にすれば送られるか」に使う
+ */
+export function lastPickupRun(scheduledAt: Date, kind: MailKind): Date | null {
+  const JST = 9 * 60 * 60 * 1000;
+  const end = scheduledAt.getTime() + RELEASE_WINDOW_MS - PICKUP_MARGIN_MS;
+  const days = oneOffRunWeekdaysJst(kind);
+  let last: number | null = null;
+  const startDay = jstDayStart(scheduledAt).getTime();
+  for (let d = 0; d <= 7; d++) {
+    const dayStart = startDay + d * DAY_MS;
+    const dow = new Date(dayStart + JST).getUTCDay();
+    if (!days.includes(dow)) continue;
+    for (const h of ONE_OFF_RUN_HOURS_JST) {
+      const t = dayStart + h * 60 * 60 * 1000;
+      if (t >= scheduledAt.getTime() && t <= end && (last === null || t > last)) last = t;
+    }
+  }
+  return last === null ? null : new Date(last);
+}
+
+function jstDateTimeLabel(at: Date): string {
+  const j = new Date(at.getTime() + 9 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${j.getUTCMonth() + 1}/${j.getUTCDate()} ${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}`;
+}
+
+function releasedButHeldNote(campaign: Campaign, mode: MailMode, now: Date): string {
+  const last = campaign.scheduledAt ? lastPickupRun(campaign.scheduledAt, campaign.kind) : null;
+  return [
+    `全員に送る許可がありますが、スイッチが ${mode} のため全員には書き出していません。`,
+    last
+      ? last.getTime() >= now.getTime()
+        ? `この文面を拾う最後の実行は ${jstDateTimeLabel(last)}（日本時間）です。それまでに全体と種類を all にしないと送られずに終わります（遅いほど送り切れない人が出ます）。`
+        : `この文面を拾う最後の実行（${jstDateTimeLabel(last)} 日本時間）はもう過ぎています。送るには許可し直してください。`
+      : "",
+  ].join("");
+}
+
+async function notifyReleasedButHeld(deps: MailDeps, campaign: Campaign, mode: MailMode) {
+  await deps.notifyOps({
+    title: `全員に送る許可がありますが、まだ書き出していません（${campaign.label}）`,
+    counts: { [`released_mode_${mode}`]: 1 },
+    note: releasedButHeldNote(campaign, mode, deps.now()),
+  });
+  logEvent("released_but_held", { campaignId: campaign.id, mode });
+}
+
 async function blockStanding(deps: MailDeps, campaign: Campaign, reason: string): Promise<PrepareResult> {
   await deps.notifyOps({ title: `送る準備を止めました（${campaign.label}）`, counts: { [reason]: 1 } });
   logEvent("prepare_blocked", { campaignId: campaign.id, reason });
@@ -426,7 +516,14 @@ interface Ctx {
   row: DeliveryRow;
   token: string;
   status: DeliveryStatus;
+  /** オーナーにだけ実物を送る口（sendOwnerPreview）から呼ばれた。オーナー確認用の行だけに効く */
+  ownerPreview?: boolean;
+  /** 許可が無くて止めた行を文面ごとにまとめる入れ物（runSendBatch が最後に文面ごとに1件だけ知らせる） */
+  releaseHolds?: ReleaseHolds;
 }
+
+/** 文面ID → 止めた理由と行数（全員に送る許可が無くて送る直前に止めた行。#366） */
+type ReleaseHolds = Map<string, { label: string; reason: string; rows: number }>;
 
 async function finish(ctx: Ctx, patch: DeliveryPatch, outcome: DeliveryOutcome): Promise<DeliveryOutcome> {
   const ok = await ctx.deps.store.update(ctx.row.id, ctx.token, ctx.status, { ...patch, release: true });
@@ -447,12 +544,24 @@ function backToQueue(ctx: Ctx, reason: string, outcome: DeliveryOutcome, retryAt
   );
 }
 
+/**
+ * オーナーにだけ実物を送る口（#366）で使うスイッチ。全体が off（迷惑報告での自動停止を含む）なら止め、
+ * それ以外は「オーナーだけ」として扱う（種類のスイッチは見ない。理由は sendOwnerPreview の説明）
+ */
+async function ownerPreviewMode(store: MailStore): Promise<MailMode> {
+  const settings = await store.getSettings();
+  return !settings || settings.mode === "off" ? "off" : "owner";
+}
+
 async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
   const { deps, row } = ctx;
   const { store } = deps;
+  // オーナーにだけ実物を送る口の決まりは、オーナー確認用の行にだけ使う（全員分の行には効かせない）
+  const preview = ctx.ownerPreview === true && row.audience === "owner";
+  const modeNow = () => (preview ? ownerPreviewMode(store) : currentMode(store, row.kind));
 
   // スイッチ（毎回 DB を見る）
-  const mode = await currentMode(store, row.kind);
+  const mode = await modeNow();
   if (mode === "off" || mode === "count") return backToQueue(ctx, `mode_${mode}`, "paused");
   if (row.audience === "all" && mode !== "all") return backToQueue(ctx, `mode_${mode}`, "paused");
 
@@ -468,6 +577,20 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
   if (blockReason) {
     await deps.notifyOps({ title: "文面が承認されていないため送信を止めました", counts: { [blockReason]: 1 } });
     return backToQueue(ctx, blockReason, "blocked");
+  }
+  // 1回分の文面を全員に送るのは「全員に送る許可」が今の版にあるときだけ（#366。書き出しのあとに文面を直すと外れる）
+  // 止めた行は翌日（日本時間の0時）まで待たせる（毎回の実行で拾い直して知らせ続けない）。知らせは文面ごとに1件
+  if (row.audience === "all") {
+    const releaseReason = getReleaseBlockReason(campaign);
+    if (releaseReason) {
+      if (ctx.releaseHolds) {
+        const cur = ctx.releaseHolds.get(campaign.id);
+        ctx.releaseHolds.set(campaign.id, { label: campaign.label, reason: releaseReason, rows: (cur?.rows ?? 0) + 1 });
+      } else {
+        await notifyReleaseHold(deps, campaign.label, releaseReason, 1);
+      }
+      return backToQueue(ctx, releaseReason, "blocked", new Date(jstDayStart(deps.now()).getTime() + DAY_MS));
+    }
   }
   // オーナー確認は、その版を見るためのもの。版が変わったら送らない（新しい版で改めて書き出す）
   if (row.audience === "owner" && campaign.contentVersion !== row.contentVersion) {
@@ -540,7 +663,7 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
 
   // 送る直前にもう一度スイッチを見る（直前に止められたら送らない）
   const latest = effectiveMode(
-    await currentMode(store, row.kind),
+    await modeNow(),
     campaign.standingKey ? campaignModeOf(await store.getCampaign(row.campaignId)) : "all",
   );
   if (latest === "off" || latest === "count" || (row.audience === "all" && latest !== "all")) {
@@ -601,11 +724,20 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
   }
 }
 
+async function notifyReleaseHold(deps: MailDeps, label: string, reason: string, rows: number) {
+  await deps.notifyOps({
+    title: `全員に送る許可が無いため送信を止めました（${label}）`,
+    counts: { [reason]: rows },
+    note: "許可し直すと、翌日（日本時間）以降の実行で送ります。",
+  });
+}
+
 export async function processDelivery(
   deps: MailDeps,
   deliveryId: string,
   /** 確保できた行と結果を受け取る（327-J: 送信の結果に名前を出すため） */
   onDone?: (row: DeliveryRow, outcome: DeliveryOutcome) => void,
+  options: { ownerPreview?: boolean; releaseHolds?: ReleaseHolds } = {},
 ): Promise<DeliveryOutcome> {
   const token = deps.newToken();
   const start = deps.now();
@@ -617,7 +749,14 @@ export async function processDelivery(
     return "error";
   }
   if (!row) return "not_claimed";
-  const ctx: Ctx = { deps, row, token, status: "processing" };
+  const ctx: Ctx = {
+    deps,
+    row,
+    token,
+    status: "processing",
+    ownerPreview: options.ownerPreview,
+    releaseHolds: options.releaseHolds,
+  };
   let outcome: DeliveryOutcome;
   try {
     outcome = await runDelivery(ctx);
@@ -645,7 +784,7 @@ export interface BatchResult {
 /** 送信の記録から1回分（数十人まで）送る。cron と手動の両方から呼ぶ */
 export async function runSendBatch(
   deps: MailDeps,
-  options: { limit?: number; timeBudgetMs?: number; campaignIds?: readonly string[] } = {},
+  options: { limit?: number; timeBudgetMs?: number; campaignIds?: readonly string[]; kinds?: readonly MailKind[] } = {},
 ): Promise<BatchResult> {
   const { store } = deps;
   // 1回の上限は1日の上限（既定80）まで。実際に止めるのは時間の予算（関数の実行時間上限 60秒に収める）
@@ -654,6 +793,7 @@ export async function runSendBatch(
   const startedAt = deps.now();
   const outcomes: Partial<Record<DeliveryOutcome, number>> = {};
   const done: { row: DeliveryRow; outcome: DeliveryOutcome }[] = [];
+  const releaseHolds: ReleaseHolds = new Map();
   let processed = 0;
 
   const staleSending = await store.markStaleSending(new Date(startedAt.getTime() - STALE_SENDING_MS));
@@ -678,11 +818,11 @@ export async function runSendBatch(
     let remaining = settings.dailyLimit - (await store.countSentSince(jstDayStart(startedAt)));
     if (remaining <= 0) return { skippedReason: "daily_limit", staleSending, processed, outcomes };
 
-    const ids = await store.listDueDeliveryIds(startedAt, Math.min(limit, remaining), options.campaignIds);
+    const ids = await store.listDueDeliveryIds(startedAt, Math.min(limit, remaining), options.campaignIds, options.kinds);
     for (const id of ids) {
       if (remaining <= 0) break;
       if (deps.now().getTime() - startedAt.getTime() > timeBudgetMs) break;
-      const outcome = await processDelivery(deps, id, (row, o) => done.push({ row, outcome: o }));
+      const outcome = await processDelivery(deps, id, (row, o) => done.push({ row, outcome: o }), { releaseHolds });
       outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
       processed += 1;
       if (outcome === "sent" || outcome === "needs_review") remaining -= 1;
@@ -692,6 +832,7 @@ export async function runSendBatch(
   } finally {
     await store.releaseRunLock();
   }
+  for (const hold of releaseHolds.values()) await notifyReleaseHold(deps, hold.label, hold.reason, hold.rows);
 
   const counts = outcomes as Record<string, number>;
   if (processed > 0) {
@@ -743,4 +884,117 @@ async function sendResultPeople(
     groups.push({ heading: g.heading, lines: await peopleLines(store, people) });
   }
   return groups;
+}
+
+// =============================================================================
+// 3. オーナーにだけ、その文面の実物をすぐ送る（#366）
+// =============================================================================
+
+export type OwnerPreviewResult =
+  | { outcome: "off" }
+  | { outcome: "not_configured" }
+  | { outcome: "campaign_missing" }
+  | { outcome: "standing_campaign" }
+  | { outcome: "closed" }
+  | { outcome: "blocked"; reason: string }
+  | { outcome: "no_owner" }
+  | { outcome: "daily_limit" }
+  | { outcome: "done"; counts: Record<string, number>; wouldSendToAll: WouldSendToAll | null };
+
+/**
+ * 全員に送るとしたら何人か（許可の前に人数を見るため。#366）。人数と除外理由ごとの人数だけで、名前・アドレス・user_id は入れない。
+ * 「今週もう送った」は今の時点の数え方（実際に送る週が違えば変わる）
+ */
+export interface WouldSendToAll {
+  candidates: number;
+  willSend: number;
+  excluded: Record<string, number>;
+}
+
+/**
+ * 1回分の文面1つを、オーナー（member_mail_settings.owner_user_ids）にだけ、すぐ送る（手動の実行だけ。cron には入れない）。
+ * 「見るための承認」をした版の実物を、月・火の実行を待たずに確かめるための口。
+ *
+ * - その文面の、今の版の、オーナー確認用の行（audience=owner）だけを書き出して送る。
+ *   全員分の行・ほかの文面の待ち行列には触れない（同じ文面の全員分の行が待っていても送らない）
+ * - 承認（approved_version = content_version）は要る。全員に送る許可（release_version）は要らない
+ * - スイッチの扱い（判断）:
+ *     全体（member_mail_settings.mode）が off のときは送らない。off は迷惑報告での自動停止にも使う「全部止める」なので、
+ *     オーナー宛ての1通でも越えない。count（人数だけ）のときは送る（全体を count にしたまま文面を確かめるのが普通の使い方で、
+ *     送るのはオーナーだけなので会員には何も届かない）。
+ *     種類ごとのスイッチ（news など）は見ない（許可の前は off のままにしておき、オーナーの確認だけを通すため）
+ * - 送ってよい時間帯は見ない（オーナーが手で叩いたときにすぐ見るため）。1日の上限は守る（Resend の無料枠を課金のメールと分け合うため）
+ * - 同じ版・同じ人には1回だけ（一意制約）。もう送った行はもう一度送らない（already_sent で数える）
+ * - 送れなかった行（速さの上限など）は待ち行列に残り、次にこの口を叩いたときか、
+ *   全体・種類がオーナー以上のときの定期の実行で送られる（それ以外の定期の実行では paused のまま）
+ * - あわせて「全員に送るとしたら何人か」（wouldSendToAll）を返す。人数だけ出す（count）と同じ選び方で、書き出しはしない。
+ *   送り始めの週で数える（その週にもう送った人は、送り始めの前なので0人。配信停止・届かない・契約は今の状態）
+ *   種類に対象の決まり（TARGETS）が無い・読めないときは null
+ * 返すのは件数だけ（個人情報なし）。
+ */
+export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Promise<OwnerPreviewResult> {
+  const { store } = deps;
+  const settings = await store.getSettings();
+  if (!settings || settings.mode === "off") return { outcome: "off" };
+  if (!deps.mail) return { outcome: "not_configured" };
+  const campaign = await store.getCampaign(campaignId);
+  if (!campaign) return { outcome: "campaign_missing" };
+  // 常設の文面は文面ごとのスイッチ（standing_mode を owner）でオーナー確認をする（今の決まりのまま）
+  if (campaign.standingKey) return { outcome: "standing_campaign" };
+  if (campaign.closedAt) return { outcome: "closed" };
+  const blockReason = getCampaignBlockReason(campaign);
+  if (blockReason) return { outcome: "blocked", reason: blockReason };
+  const owners = settings.ownerUserIds;
+  if (owners.length === 0) return { outcome: "no_owner" };
+  const now = deps.now();
+  if (settings.dailyLimit - (await store.countSentSince(jstDayStart(now))) < owners.length) {
+    return { outcome: "daily_limit" };
+  }
+
+  // 人数は送り始めの週で数える（許可済みならその時刻、まだなら次の送る枠＝次の月曜 8:00。週1通までの数え方が週で変わるため）
+  const sendStart =
+    campaign.scheduledAt && campaign.scheduledAt.getTime() > now.getTime() ? campaign.scheduledAt : nextMondayEightJst(now);
+  const wouldSendToAll = await countWouldSendToAll(deps, campaign, sendStart);
+
+  const category = CATEGORY_OF_KIND[campaign.kind];
+  await store.insertDeliveries(
+    owners.map((userId) => ({
+      campaignId: campaign.id,
+      userId,
+      kind: campaign.kind,
+      category,
+      audience: "owner" as const,
+      contentVersion: campaign.contentVersion,
+    })),
+  );
+  const rows = await store.listOwnerDeliveries(campaign.id, campaign.contentVersion, owners);
+  const counts: Record<string, number> = {};
+  const tally = (key: string) => {
+    counts[key] = (counts[key] ?? 0) + 1;
+  };
+  for (const row of rows) {
+    if (row.status !== "queued" && row.status !== "processing") {
+      tally(row.status === "sent" ? "already_sent" : `already_${row.status}`);
+      continue;
+    }
+    const outcome = await processDelivery(deps, row.id, undefined, { ownerPreview: true });
+    tally(outcome);
+    if (outcome === "failed_stop" || outcome === "throttled" || outcome === "not_configured") break;
+  }
+  logEvent("owner_preview", { campaignId: campaign.id, counts });
+  return { outcome: "done", counts, wouldSendToAll };
+}
+
+async function countWouldSendToAll(deps: MailDeps, campaign: Campaign, now: Date): Promise<WouldSendToAll | null> {
+  const def = TARGETS[campaign.kind];
+  if (!def) return null;
+  try {
+    const selection = await selectTargets(deps.store, def, campaign.id, now);
+    const count = summarize(campaign.kind, "all", true, selection, now);
+    return { candidates: count.candidates, willSend: count.willSend, excluded: count.excluded };
+  } catch (error) {
+    // 人数が読めなくても、オーナーへの実物は送る
+    console.error("[member-mail] owner preview count failed:", error instanceof Error ? error.message : "unknown");
+    return null;
+  }
 }
