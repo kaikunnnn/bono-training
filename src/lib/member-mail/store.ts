@@ -80,6 +80,8 @@ function mapCampaign(row: DbRow): Campaign {
     body: (row.body as string) ?? "",
     contentVersion: Number(row.content_version),
     approvedVersion: row.approved_version === null || row.approved_version === undefined ? null : Number(row.approved_version),
+    // 列が無い（マイグレーション前）なら null＝全員には送らない（#366）
+    releaseVersion: row.release_version === null || row.release_version === undefined ? null : Number(row.release_version),
     scheduledAt: toDate(row.scheduled_at),
     enqueuedAt: toDate(row.enqueued_at),
     // 列が無い（マイグレーション前）・値が知らないものなら1回分の文面として扱う
@@ -237,8 +239,11 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .limit(20);
       if (error) fail("campaign list", error);
       // 常設の文面（standing_key あり）は listStandingCampaigns で別に扱う。
+      // 全員に送る許可（release_version）が無い文面も外す（#366。許可のときに scheduled_at を入れる決まり）。
       // 列名で絞ると、マイグレーション前に動いたとき weekly まで止まるので、読んだあとに外す
-      return (data ?? []).map((r) => mapCampaign(r as DbRow)).filter((c) => !c.standingKey);
+      return (data ?? [])
+        .map((r) => mapCampaign(r as DbRow))
+        .filter((c) => !c.standingKey && (c.releaseVersion ?? null) !== null);
     },
 
     async listStandingCampaigns(now) {
@@ -564,6 +569,19 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       const expired = await expiredQuery.limit(limit - ids.length);
       if (expired.error) fail("due list", expired.error);
       return ids.concat((expired.data ?? []).map((r) => r.id as string));
+    },
+
+    async listOwnerDeliveries(campaignId, contentVersion, userIds) {
+      if (userIds.length === 0) return [];
+      const { data, error } = await client
+        .from(DELIVERIES)
+        .select("id, status")
+        .eq("campaign_id", campaignId)
+        .eq("audience", "owner")
+        .eq("content_version", contentVersion)
+        .in("user_id", userIds as string[]);
+      if (error) fail("owner delivery list", error);
+      return (data ?? []).map((r) => ({ id: r.id as string, status: r.status as DeliveryStatus }));
     },
 
     async claim(id, now, lockedUntil, token) {

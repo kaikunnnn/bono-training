@@ -8,7 +8,8 @@ export const MAIL_MODES = ["off", "count", "owner", "all"] as const;
 export type MailMode = (typeof MAIL_MODES)[number];
 
 /** メールの種類（264 §4・268） */
-export const MAIL_KINDS = ["weekly", "comeback", "renewal", "signup", "winback"] as const;
+/** news: 新着・イベントのお知らせ（#366。始めたら weekly は使わない＝同じ週に重なると片方が週1通の上限で届かないため） */
+export const MAIL_KINDS = ["weekly", "comeback", "renewal", "signup", "winback", "news"] as const;
 export type MailKind = (typeof MAIL_KINDS)[number];
 
 /** 配信停止のカテゴリ（264 §5-7） */
@@ -21,6 +22,7 @@ export const CATEGORY_OF_KIND: Record<MailKind, MailCategory> = {
   renewal: "comeback",
   signup: "signup",
   winback: "winback",
+  news: "notice",
 };
 
 /**
@@ -37,6 +39,7 @@ export const CATEGORY_OF_KIND: Record<MailKind, MailCategory> = {
  *   email_pw     … renewal（3ヶ月プランの相談案内）
  *   email_pv     … signup（常設の文面ではない signup の回）
  *   email_pu     … winback（以前の会員へ）
+ *   email_news   … news（新着・イベントのお知らせ・#366。会員に「BONOからのお知らせ」として出すので、名前を隠さない）
  *   email_pt     … はじめの案内（常設の文面 onboarding_day2・327-D）
  *   email_ps     … 続きをデザインしよう（常設の文面 onboarding_day5・327-E）
  *   email_pr     … 30分相談の案内（常設の文面 onboarding_day9・327-F）
@@ -48,6 +51,7 @@ export const FROM_OF_KIND: Record<MailKind, string> = {
   renewal: "email_pw",
   signup: "email_pv",
   winback: "email_pu",
+  news: "email_news",
 };
 
 /**
@@ -113,6 +117,14 @@ export interface Campaign {
   body: string;
   contentVersion: number;
   approvedVersion: number | null;
+  /**
+   * 1回分の文面だけ: 「全員に送ってよい」と許可した版（#366。member_mail_campaigns.release_version）。
+   * 承認（approvedVersion）は「見るため」の印で、オーナーだけに送るにはこれで足りる。
+   * 全員（audience=all）への書き出し・送信は、承認に加えて releaseVersion = contentVersion のときだけ。
+   * 文面を直すと DB のトリガーが NULL に戻す。未設定（列が無い＝マイグレーション前）なら null（全員には送らない側に倒す）。
+   * 常設の文面（standingKey あり）では見ない
+   */
+  releaseVersion?: number | null;
   /**
    * 1回分の文面（weekly など）: 送り始めてよい時刻。
    * 常設の文面: 仕組みを有効にした時刻。この時刻より後に入会した人だけが対象（過去の入会者にさかのぼらない）。NULL なら何もしない
@@ -209,7 +221,10 @@ export interface MailStore {
   releaseRunLock(): Promise<void>;
 
   getCampaign(id: string): Promise<Campaign | null>;
-  /** scheduled_at <= now（7日以内）で、まだ全員分を書き出していない文面 */
+  /**
+   * scheduled_at <= now（7日以内）で、まだ全員分を書き出していない1回分の文面。
+   * 全員に送る許可（release_version）が無い文面は入れない（#366。許可のときに scheduled_at を入れるので、7日はそこから数える）
+   */
   listDueCampaigns(now: Date): Promise<Campaign[]>;
   markEnqueued(campaignId: string, at: Date): Promise<void>;
   saveCount(campaignId: string, count: CountSummary, at: Date): Promise<void>;
@@ -270,6 +285,15 @@ export interface MailStore {
   insertDeliveries(rows: NewDelivery[]): Promise<number>;
   /** campaignIds を渡すと、その文面の行だけ（毎日の実行で常設の文面だけ送るため） */
   listDueDeliveryIds(now: Date, limit: number, campaignIds?: readonly string[]): Promise<string[]>;
+  /**
+   * その文面の、オーナー確認用（audience=owner）の行のうち、版が contentVersion で、userIds の人の行（#366 オーナーにだけ実物を送る口）。
+   * 全員分（audience=all）の行・ほかの文面の行は返さない
+   */
+  listOwnerDeliveries(
+    campaignId: string,
+    contentVersion: number,
+    userIds: readonly string[],
+  ): Promise<{ id: string; status: DeliveryStatus }[]>;
   /** 条件付き UPDATE ... RETURNING で1行を確保する。確保できなければ null */
   claim(id: string, now: Date, lockedUntil: Date, token: string): Promise<DeliveryRow | null>;
   /** claim_token と status が一致するときだけ更新する */

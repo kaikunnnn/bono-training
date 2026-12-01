@@ -87,8 +87,18 @@ export const WEEKLY_TARGET: TargetDefinition = {
   countsTowardWeeklyCap: true,
 };
 
+/**
+ * 新着・イベントのお知らせ（#366 スライス1）: 当面は週1回のメルマガと同じ相手・同じ除外（課金中の会員・週1通まで）。
+ * 登録だけの人を足すとき（スライス5）は、ここに候補の取り方とテスト用アカウントの除外を足す
+ */
+export const NEWS_TARGET: TargetDefinition = {
+  ...WEEKLY_TARGET,
+  kind: "news",
+};
+
 export const TARGETS: Partial<Record<MailKind, TargetDefinition>> = {
   weekly: WEEKLY_TARGET,
+  news: NEWS_TARGET,
 };
 
 // =============================================================================

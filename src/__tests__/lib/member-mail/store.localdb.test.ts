@@ -24,6 +24,7 @@ const RUN = randomUUID().slice(0, 8);
 const userIds: string[] = [];
 let campaignId = "";
 let standingId = "";
+let newsId = "";
 
 function deps(mail: FakeMail, alerts: unknown[] = []): MailDeps {
   return {
@@ -86,6 +87,10 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
       await admin.from("member_mail_deliveries").delete().eq("campaign_id", campaignId);
       await admin.from("member_mail_campaigns").delete().eq("id", campaignId);
     }
+    if (newsId) {
+      await admin.from("member_mail_deliveries").delete().eq("campaign_id", newsId);
+      await admin.from("member_mail_campaigns").delete().eq("id", newsId);
+    }
     if (standingId) {
       await admin.from("member_mail_deliveries").delete().eq("campaign_id", standingId);
       await admin.from("member_mail_campaigns").delete().eq("id", standingId);
@@ -137,6 +142,65 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     expect(c).toMatchObject({ contentVersion: 2, approvedVersion: 2 });
   });
 
+  it("全員に送る許可（#366）: 承認済みの今の版だけ・直すと外れる・常設の文面には使えない・news の種類が入る", async () => {
+    // news の種類とスイッチ（off で入る）
+    const { data: kindRow } = await admin.from("member_mail_kind_settings").select("mode").eq("kind", "news").single();
+    expect(kindRow).toMatchObject({ mode: "off" });
+    const { data, error } = await admin
+      .from("member_mail_campaigns")
+      .insert({ kind: "news", label: `localdb-news-${RUN}`, subject: "件名", body: "本文", release_version: 1 })
+      .select("id, content_version, approved_version, release_version, scheduled_at")
+      .single();
+    if (error) throw error;
+    newsId = data.id;
+    // INSERT では許可できない。許可の前は送り始めの時刻も無い
+    expect(data).toMatchObject({ content_version: 1, approved_version: null, release_version: null, scheduled_at: null });
+
+    const at = new Date().toISOString();
+    // 承認の前は許可できない
+    const early = await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: at });
+    expect(early.data).toBeNull();
+    await admin.rpc("member_mail_approve_campaign", { p_campaign_id: newsId, p_expected_version: 1 });
+    // 許可の前は定期の実行で拾わない
+    expect((await store.listDueCampaigns(new Date())).map((c) => c.id)).not.toContain(newsId);
+    // 見た版と違えば許可しない・送り始めの時刻が無ければ許可しない
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at })).data).toBeNull();
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: null })).data).toBeNull();
+    expect((await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 1, p_scheduled_at: at })).data).toBe(1);
+    let c = await store.getCampaign(newsId);
+    expect(c).toMatchObject({ contentVersion: 1, approvedVersion: 1, releaseVersion: 1 });
+    expect(c?.scheduledAt?.toISOString()).toBe(at);
+    expect((await store.listDueCampaigns(new Date())).map((x) => x.id)).toContain(newsId);
+
+    // 文面を直すと承認と許可が外れる（同じ UPDATE で付けても外れる）
+    await admin.from("member_mail_campaigns").update({ body: "直した本文", approved_version: 2, release_version: 2 }).eq("id", newsId);
+    c = await store.getCampaign(newsId);
+    expect(c).toMatchObject({ contentVersion: 2, approvedVersion: null, releaseVersion: null });
+    expect((await store.listDueCampaigns(new Date())).map((x) => x.id)).not.toContain(newsId);
+    // 承認を手で外すと許可も外れる
+    await admin.rpc("member_mail_approve_campaign", { p_campaign_id: newsId, p_expected_version: 2 });
+    await admin.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at });
+    await admin.from("member_mail_campaigns").update({ approved_version: null }).eq("id", newsId);
+    expect(await store.getCampaign(newsId)).toMatchObject({ approvedVersion: null, releaseVersion: null });
+
+    // オーナーの行の一覧: その文面・その版のオーナー確認用の行だけ
+    await admin.from("member_mail_deliveries").insert([
+      { campaign_id: newsId, user_id: userIds[2], kind: "news", category: "notice", audience: "owner", content_version: 2 },
+      { campaign_id: newsId, user_id: userIds[2], kind: "news", category: "notice", audience: "owner", content_version: 1 },
+      { campaign_id: newsId, user_id: userIds[1], kind: "news", category: "notice", audience: "all", content_version: 2 },
+    ]);
+    const owners = await store.listOwnerDeliveries(newsId, 2, [userIds[2]]);
+    expect(owners).toHaveLength(1);
+    expect(owners[0].status).toBe("queued");
+
+    // anon からは許可の関数を使えない
+    const anon = createClient(URL, ANON, { auth: { persistSession: false } });
+    const rpc = await anon.rpc("member_mail_release_campaign", { p_campaign_id: newsId, p_expected_version: 2, p_scheduled_at: at });
+    expect(rpc.error).not.toBeNull();
+    // 待っている行を残さない（あとのテストの送る処理が拾わないように）
+    await admin.from("member_mail_deliveries").delete().eq("campaign_id", newsId);
+  });
+
   it("人数だけ出す: 人数だけが記録され、送信の記録は作られない", async () => {
     const c = (await store.getCampaign(campaignId))!;
     const result = await prepareCampaign(deps(new FakeMail()), c);
@@ -162,8 +226,16 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     // ユーザー1がワンクリックで止める
     await unsubscribeByToken(store, SECRET, createLegacyUnsubscribeTokenV1(SECRET, userIds[0], "notice"), "one_click", new Date());
 
-    // 全員に送る
+    // 全員に送る（#366: 承認だけでは全員に書き出さない。今の版に「全員に送る許可」を入れてから）
     await admin.from("member_mail_settings").update({ mode: "all" }).eq("id", 1);
+    c = (await store.getCampaign(campaignId))!;
+    expect(await prepareCampaign(deps(mail), c)).toEqual({ outcome: "blocked", reason: "message_not_released" });
+    const released = await admin.rpc("member_mail_release_campaign", {
+      p_campaign_id: campaignId,
+      p_expected_version: c.contentVersion,
+      p_scheduled_at: new Date().toISOString(),
+    });
+    expect(released.data).toBe(c.contentVersion);
     c = (await store.getCampaign(campaignId))!;
     const prepared = await prepareCampaign(deps(mail), c);
     expect(prepared.outcome).toBe("enqueued");
@@ -237,6 +309,14 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     if (error) throw error;
     standingId = data.id;
 
+    // 常設の文面は「全員に送る許可」の関数で送り始めの時刻（有効にした時刻）を書き換えられない（#366）
+    await admin.rpc("member_mail_approve_campaign", { p_campaign_id: standingId, p_expected_version: 1 });
+    const rel = await admin.rpc("member_mail_release_campaign", {
+      p_campaign_id: standingId,
+      p_expected_version: 1,
+      p_scheduled_at: new Date(now.getTime() + 86400_000).toISOString(),
+    });
+    expect(rel.data).toBeNull();
     // 常設の文面は listStandingCampaigns だけに出て、listDueCampaigns には出ない
     expect((await store.listStandingCampaigns(now)).map((c) => c.id)).toContain(standingId);
     expect((await store.listDueCampaigns(now)).map((c) => c.id)).not.toContain(standingId);

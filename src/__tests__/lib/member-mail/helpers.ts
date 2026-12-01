@@ -138,6 +138,8 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
     return [...this.campaigns.values()].filter(
       (c) =>
         !c.standingKey &&
+        // 全員に送る許可が無い文面は拾わない（#366。store.ts と同じ）
+        (c.releaseVersion ?? null) !== null &&
         c.scheduledAt &&
         c.scheduledAt <= now &&
         now.getTime() - c.scheduledAt.getTime() <= 7 * 86400000 &&
@@ -281,6 +283,17 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
       .slice(0, limit)
       .map((d) => d.id);
   }
+  async listOwnerDeliveries(campaignId: string, contentVersion: number, userIds: readonly string[]) {
+    return this.deliveries
+      .filter(
+        (d) =>
+          d.campaignId === campaignId &&
+          d.audience === "owner" &&
+          d.contentVersion === contentVersion &&
+          userIds.includes(d.userId),
+      )
+      .map((d) => ({ id: d.id, status: d.status }));
+  }
   async claim(id: string, now: Date, lockedUntil: Date, token: string) {
     const d = this.deliveries.find((x) => x.id === id);
     if (!d) return null;
@@ -376,6 +389,8 @@ export function approvedCampaign(over: Partial<Campaign> = {}): Campaign {
     body: "こんにちは。\n\n## 今週の1本\n\n[UIの基本](https://www.bo-no.design/lessons/ui-basics)を出しました。",
     contentVersion: 1,
     approvedVersion: 1,
+    // 全員に送る許可（#366）も付けた状態を既定にする（許可の前を確かめるテストは null で上書きする）
+    releaseVersion: 1,
     scheduledAt: new Date(0),
     enqueuedAt: null,
     standingKey: null,
