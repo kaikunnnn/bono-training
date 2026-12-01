@@ -14,6 +14,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ArrowLeft, ExternalLink, Lock, Play } from "lucide-react";
 import { PricingCtaLink } from "@/components/analytics/PricingCtaLink";
+import {
+  buildVimeoEmbedUrl,
+  buildYouTubeEmbedUrl,
+  parsePlayableVideo,
+} from "@/lib/video/parse-video-url";
+
+/** 動画レビューの埋め込みURL（限定公開の鍵も渡す。読み取りは src/lib/video に1本化） */
+function feedbackEmbedUrl(url: string): string {
+  const video = parsePlayableVideo(url);
+  if (!video) return url.replace("vimeo.com", "player.vimeo.com/video");
+  return video.platform === "vimeo" ? buildVimeoEmbedUrl(video) : buildYouTubeEmbedUrl(video);
+}
 
 interface PageProps {
   params: Promise<{ slug: string }>;
@@ -161,7 +173,7 @@ export default async function FeedbackDetailPage({ params }: PageProps) {
                 <CardContent>
                   <div className="aspect-video rounded-lg overflow-hidden bg-black">
                     <iframe
-                      src={feedback.vimeoUrl.replace("vimeo.com", "player.vimeo.com/video")}
+                      src={feedbackEmbedUrl(feedback.vimeoUrl)}
                       width="100%"
                       height="100%"
                       frameBorder="0"

@@ -4,6 +4,8 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Play, Loader2 } from 'lucide-react';
 import { useVimeoPlayer } from './hooks/useVimeoPlayer';
 import { VideoControls } from './VideoControls';
+import { VideoLoadError } from './VideoLoadError';
+import { buildVideoPageUrl, parsePlayableVideo } from '@/lib/video/parse-video-url';
 import { createVideoProgressTracker } from '@/lib/video-progress';
 
 interface CustomVimeoPlayerProps {
@@ -54,6 +56,12 @@ export function CustomVimeoPlayer({
     enableTextTrack,
     disableTextTrack,
   } = useVimeoPlayer(vimeoId, { autoPlay, muted, onEnded: handleEnded });
+
+  // 読み込めなかったとき、会員が元の動画を直接開けるように
+  const errorPageUrl = useMemo(() => {
+    const parsed = parsePlayableVideo(vimeoId);
+    return parsed ? buildVideoPageUrl(parsed) : null;
+  }, [vimeoId]);
 
   const [showControls, setShowControls] = useState(true);
   const [isScrubbing, setIsScrubbing] = useState(false);
@@ -280,8 +288,13 @@ export function CustomVimeoPlayer({
         />
       )}
 
+      {/* 読み込めなかったとき（鍵違い・非公開・削除・URLが読めない） */}
+      {state.loadError && (
+        <VideoLoadError pageUrl={errorPageUrl} platformLabel="Vimeo" />
+      )}
+
       {/* ローディング表示 */}
-      {!state.isReady && (
+      {!state.isReady && !state.loadError && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/50 pointer-events-none">
           <Loader2 className="w-12 h-12 text-white animate-spin" />
         </div>

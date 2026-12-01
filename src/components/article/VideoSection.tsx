@@ -1,10 +1,17 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import Image from "next/image";
 import { urlFor } from "@/lib/sanity";
 import PremiumVideoLock from "@/components/premium/PremiumVideoLock";
-import { CustomVimeoPlayer } from "@/components/video";
+import { CustomVimeoPlayer, VideoLoadError } from "@/components/video";
+import {
+  buildYouTubeEmbedUrl,
+  parsePlayableVideo,
+  videoUrlToString,
+  vimeoPlayerSource,
+} from "@/lib/video/parse-video-url";
+import { reportVideoError } from "@/lib/video/report-video-error";
 import {
   trackArticleVideoComplete,
   trackArticleVideoPlay,
@@ -70,37 +77,36 @@ const VideoSection = ({
     };
   }, [articleId, lessonId, title]);
 
+  // videoUrl からプラットフォーム・ID・限定公開の鍵を読む（読み取りは src/lib/video に1本化）
+  const rawVideoUrl = videoUrlToString(videoUrl);
+  const videoInfo = useMemo(() => parsePlayableVideo(rawVideoUrl), [rawVideoUrl]);
+  // URL は入っているのに動画として読めない（データ側で直すべき）
+  const isUnreadableVideo = Boolean(rawVideoUrl) && !videoInfo;
+  const blocked = isPremium && !hasAccess;
+
+  useEffect(() => {
+    if (isUnreadableVideo && !blocked) {
+      reportVideoError({ reason: "unparseable_url", platform: "unknown" });
+    }
+  }, [isUnreadableVideo, blocked]);
+
   // プレミアムコンテンツで未契約の場合、ロック表示
-  if (isPremium && !hasAccess) {
+  if (blocked) {
     return <PremiumVideoLock isLoggedIn={isLoggedIn} redirectTo={redirectTo} />;
   }
 
-  // URLからプラットフォームとIDを判定
-  const getVideoInfo = (url: string | null | undefined | { url?: string }) => {
-    if (!url) return null;
-
-    // オブジェクトの場合はURLを抽出
-    const urlString = typeof url === "string" ? url : url?.url;
-
-    if (!urlString || typeof urlString !== "string") return null;
-
-    // YouTube判定: youtu.be/xxx or youtube.com/watch?v=xxx
-    const youtubeMatch = urlString.match(/(?:youtu\.be\/|youtube\.com\/watch\?v=)([a-zA-Z0-9_-]+)/);
-    if (youtubeMatch) {
-      return { platform: "youtube", id: youtubeMatch[1] };
-    }
-
-    // Vimeo判定: vimeo.com/xxx
-    const vimeoMatch = urlString.match(/vimeo\.com\/(\d+)/);
-    if (vimeoMatch) {
-      return { platform: "vimeo", id: vimeoMatch[1] };
-    }
-
-    return null;
-  };
-
-  // videoUrlからプラットフォームとIDを抽出
-  const videoInfo = videoUrl ? getVideoInfo(videoUrl) : null;
+  if (isUnreadableVideo) {
+    const fallbackUrl = rawVideoUrl && /^https?:\/\//i.test(rawVideoUrl) ? rawVideoUrl : null;
+    return (
+      <div className="w-full">
+        <div className="w-full bg-black rounded-2xl shadow-[0px_1px_24px_0px_rgba(0,0,0,0.17)] overflow-hidden">
+          <div className="relative w-full" style={{ paddingBottom: "56.25%" }}>
+            <VideoLoadError pageUrl={fallbackUrl} platformLabel="動画サイト" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // サムネイル画像のURLを取得（URL優先、なければSanity画像オブジェクト）
   const getThumbnailUrl = () => {
@@ -147,7 +153,8 @@ const VideoSection = ({
       <div className="w-full">
         <div className="w-full bg-black rounded-2xl shadow-[0px_1px_24px_0px_rgba(0,0,0,0.17)] overflow-hidden">
           <CustomVimeoPlayer
-            vimeoId={videoInfo.id}
+            // 一般公開は従来どおり数字のIDだけ、限定公開は鍵つきURLを渡す
+            vimeoId={vimeoPlayerSource(videoInfo)}
             autoPlay={autoPlay}
             muted={false}
             onPlay={videoCallbacks.onPlay}
@@ -160,7 +167,10 @@ const VideoSection = ({
   }
 
   // YouTubeの場合は従来のiframe埋め込み
-  const youtubeParams = autoPlay ? "?autoplay=1&playsinline=1" : "";
+  const youtubeSrc = buildYouTubeEmbedUrl(
+    videoInfo,
+    autoPlay ? "autoplay=1&playsinline=1" : "",
+  );
   return (
     <div className="w-full">
       <div className="w-full bg-black rounded-2xl shadow-[0px_1px_24px_0px_rgba(0,0,0,0.17)] overflow-hidden">
@@ -168,7 +178,7 @@ const VideoSection = ({
         <div className="relative w-full" style={{ paddingBottom: "56.25%" }}>
           {/* 56.25% = 9/16 * 100 (16:9のアスペクト比) */}
           <iframe
-            src={`https://www.youtube.com/embed/${videoInfo.id}${youtubeParams}`}
+            src={youtubeSrc}
             className="absolute top-0 left-0 w-full h-full"
             frameBorder="0"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"

@@ -9,6 +9,7 @@ import {
 } from "@/lib/subscription";
 import { ViewHistoryRecorder } from "@/components/article/ViewHistoryRecorder";
 import VideoSection from "@/components/article/VideoSection";
+import { resolveVideoUrl } from "@/lib/video/resolve-video-url";
 import HeadingSection from "@/components/article/HeadingSection";
 import TodoSection from "@/components/article/TodoSection";
 import RichTextSection from "@/components/article/RichTextSection";
@@ -74,13 +75,18 @@ async function PersonalizedVideo({
 }) {
   const { subscription } = await dataPromise;
   const hasAccess = canViewArticle(article, subscription);
+  // 名前つきの Vimeo URL（vimeo.com/{user}/{slug}）だけ、サーバーで oEmbed を引いて数字IDに直す。
+  // 数字IDが読める URL（ほぼ全部）は外へ問い合わせない。結果は1日キャッシュ
+  const videoUrl = hasAccess
+    ? await resolveVideoUrl(article.videoUrl, { slug })
+    : undefined;
 
   return (
     <>
       {hasAccess && <ViewHistoryRecorder articleId={article._id} />}
       <VideoSection
         // VideoSection は Client Component（props が HTML に載る）。権限が無いときは URL を渡さない
-        videoUrl={hasAccess ? article.videoUrl : undefined}
+        videoUrl={videoUrl}
         thumbnail={article.thumbnail}
         thumbnailUrl={article.thumbnailUrl}
         isPremium={article.isPremium}

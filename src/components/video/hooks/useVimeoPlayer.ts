@@ -1,5 +1,11 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import Player, { type TextTrackChangeEvent } from '@vimeo/player';
+import { parsePlayableVideo, vimeoPlayerSource } from '@/lib/video/parse-video-url';
+import {
+  reportVideoError,
+  vimeoErrorReason,
+  type VideoErrorReason,
+} from '@/lib/video/report-video-error';
 
 export interface TextTrack {
   label: string;
@@ -29,6 +35,12 @@ export interface VimeoPlayerState {
   activeTextTrack: TextTrack | null;
   chapters: Chapter[];
   currentChapter: Chapter | null;
+  /**
+   * 動画を読み込めなかった理由（読み込めていれば null）。
+   * 再生前の失敗（鍵違い・非公開・削除・URLが読めない）だけを入れる。
+   * 再生中の一時的なエラー（自動再生のブロック等）では入れない。
+   */
+  loadError: VideoErrorReason | null;
 }
 
 export interface UseVimeoPlayerReturn {
@@ -91,24 +103,39 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
     activeTextTrack: null,
     chapters: [],
     currentChapter: null,
+    loadError: null,
   });
+
+  // 受け取った値（数字のID or URL）から動画IDと限定公開の鍵を読む。読み取りは src/lib/video に1本化
+  const source = useMemo(() => {
+    const parsed = parsePlayableVideo(vimeoId);
+    return parsed && parsed.platform === 'vimeo' ? parsed : null;
+  }, [vimeoId]);
+  const sourceId = source?.id ?? null;
+  const sourceHash = source?.hash ?? null;
 
   // プレーヤーの初期化
   useEffect(() => {
     if (!containerRef.current || !vimeoId) return;
+
+    if (!sourceId) {
+      // 動画として読めない値。プレーヤーは作らず、表示側で「読み込めませんでした」を出す
+      reportVideoError({ reason: 'unparseable_url', platform: 'vimeo' });
+      return;
+    }
 
     // 既存のプレーヤーをクリーンアップ
     if (playerRef.current) {
       playerRef.current.destroy();
     }
 
-    // Vimeo IDと private hash を抽出（URLの場合）
-    const extractedId = extractVimeoId(vimeoId);
-    const extractedHash = extractVimeoHash(vimeoId);
-
     const player = new Player(containerRef.current, {
-      id: parseInt(extractedId, 10),
-      ...(extractedHash ? { h: extractedHash } : {}),
+      // 一般公開: 従来どおり数字のID。
+      // 限定公開: 鍵つきの URL で渡す（このライブラリは h オプションを Vimeo に送らないため。
+      // 鍵が無いと oEmbed が 404「was not found」、埋め込みが PrivacyError で断られる）
+      ...(sourceHash
+        ? { url: vimeoPlayerSource({ id: sourceId, hash: sourceHash }) as `https://vimeo.com/${string}` }
+        : { id: parseInt(sourceId, 10) }),
       controls: false,  // Vimeo標準UIを非表示（Plusプラン以上で有効）
       responsive: true,
       title: false,
@@ -120,14 +147,32 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
 
     playerRef.current = player;
 
+    // 読み込み前の失敗（鍵違い・非公開・削除など）は、くるくるのまま止めずにエラー表示へ
+    let loaded = false;
+    let failed = false;
+    let disposed = false;
+    const failToLoad = (error: unknown) => {
+      // 画面を離れて片付けた後の失敗（destroy による中断）は数えない
+      if (loaded || failed || disposed) return;
+      failed = true;
+      const { reason, errorName } = vimeoErrorReason(error);
+      reportVideoError({ reason, platform: 'vimeo', videoId: sourceId, errorName });
+      setState(prev => ({ ...prev, isLoading: false, loadError: reason }));
+    };
+
     // エラーイベントをキャッチ
     player.on('error', (error: unknown) => {
       console.error('[VimeoPlayer] Error:', error);
+      if (!loaded) {
+        failToLoad(error);
+        return;
+      }
       setState(prev => ({ ...prev, isLoading: false }));
     });
 
     // readyイベントで初期化を完了
     player.ready().then(async () => {
+      loaded = true;
       try {
         // 互いに依存しないVimeo APIを直列に待たない。
         // getChaptersは動画にチャプターがない場合だけ空配列へフォールバックする。
@@ -158,14 +203,15 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
           currentChapter: findCurrentChapter(chapters as Chapter[], currentTime),
           isLoading: false,
           isReady: true,
+          loadError: null,
         }));
       } catch (err) {
         console.error('[VimeoPlayer] Ready error getting info:', err);
-        setState(prev => ({ ...prev, isLoading: false, isReady: true }));
+        setState(prev => ({ ...prev, isLoading: false, isReady: true, loadError: null }));
       }
     }).catch((err: unknown) => {
       console.error('[VimeoPlayer] Ready error:', err);
-      setState(prev => ({ ...prev, isLoading: false }));
+      failToLoad(err);
     });
 
     // Vimeoイベントを状態更新の唯一の継続ソースにする。
@@ -225,11 +271,12 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
     });
 
     return () => {
+      disposed = true;
       seekRequestRef.current += 1;
       player.destroy();
       playerRef.current = null;
     };
-  }, [vimeoId, autoPlay, configuredMuted]);
+  }, [vimeoId, sourceId, sourceHash, autoPlay, configuredMuted]);
 
   const play = useCallback(async () => {
     if (playerRef.current) {
@@ -329,9 +376,15 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
     }
   }, []);
 
+  // URL が動画として読めないときは、プレーヤーを作らずエラー状態として返す
+  const visibleState = useMemo<VimeoPlayerState>(
+    () => (sourceId ? state : { ...state, isLoading: false, loadError: 'unparseable_url' }),
+    [state, sourceId],
+  );
+
   return {
     containerRef,
-    state,
+    state: visibleState,
     play,
     pause,
     togglePlay,
@@ -342,30 +395,4 @@ export function useVimeoPlayer(vimeoId: string, options: VimeoPlayerOptions = {}
     enableTextTrack,
     disableTextTrack,
   };
-}
-
-// Vimeo URLからIDを抽出するヘルパー
-function extractVimeoId(url: string): string {
-  if (/^\d+$/.test(url)) {
-    return url;
-  }
-  const match = url.match(/(?:vimeo\.com\/|player\.vimeo\.com\/video\/)(\d+)/);
-  return match ? match[1] : url;
-}
-
-/**
- * Vimeo URLから private hash を抽出する。
- * 例: https://vimeo.com/1027603200/2dc830c8cb?share=copy → "2dc830c8cb"
- * 例: https://player.vimeo.com/video/1027603200?h=2dc830c8cb → "2dc830c8cb"
- * 公開動画の場合は null。
- */
-function extractVimeoHash(url: string): string | null {
-  if (/^\d+$/.test(url)) return null;
-  // パスに含まれる /vimeo.com/{id}/{hash}
-  const pathMatch = url.match(/vimeo\.com\/\d+\/([a-f0-9]+)/);
-  if (pathMatch) return pathMatch[1];
-  // クエリで ?h={hash}
-  const queryMatch = url.match(/[?&]h=([a-f0-9]+)/);
-  if (queryMatch) return queryMatch[1];
-  return null;
 }
