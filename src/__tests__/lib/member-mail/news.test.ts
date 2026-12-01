@@ -104,16 +104,49 @@ describe("全員に送る許可（release）", () => {
     expect(store.deliveries).toHaveLength(0);
   });
 
-  it("書き出したあとに許可が外れたら、送る直前に止まる（待ち行列に戻る）", async () => {
-    const { store } = seed(2, newsDraft({ releaseVersion: 1 }));
+  it("書き出したあとに許可が外れたら、送る直前に止まる。知らせは文面ごとに1件・翌日まで拾い直さない", async () => {
+    const { store } = seed(3, newsDraft({ releaseVersion: 1 }));
     const mail = new FakeMail();
-    const deps = makeDeps(store, mail);
+    const alerts: { title: string; counts: Record<string, number> }[] = [];
+    const deps = makeDeps(store, mail, alerts);
     await prepareCampaign(deps, store.campaigns.get("n-1")!);
     store.campaigns.get("n-1")!.releaseVersion = null;
+    alerts.length = 0;
     const batch = await runSendBatch(deps);
     expect(mail.sent).toHaveLength(0);
-    expect(batch.outcomes.blocked).toBe(2);
+    expect(batch.outcomes.blocked).toBe(3);
     expect(store.deliveries.every((d) => d.status === "queued" && d.reason === "message_not_released")).toBe(true);
+    const holds = alerts.filter((a) => a.counts.message_not_released !== undefined);
+    expect(holds).toHaveLength(1);
+    expect(holds[0].counts.message_not_released).toBe(3);
+    expect(holds[0].title).toContain("BONOからのお知らせ・テスト号");
+    // 翌日（日本時間の0時）まで待たせる。同じ日の次の実行では拾い直さない
+    expect(store.deliveries.every((d) => d.nextAttemptAt.toISOString() === "2026-11-09T15:00:00.000Z")).toBe(true);
+    const again = await runSendBatch(deps);
+    expect(again.processed).toBe(0);
+  });
+
+  it.each(["off", "count", "owner"] as const)(
+    "許可済みで書き出し前なのに種類のスイッチが %s なら、文面ごとに1件知らせる（黙って期限切れにしない）",
+    async (mode) => {
+      const { store } = seed(2, newsDraft({ releaseVersion: 1, scheduledAt: new Date("2026-11-08T23:00:00Z") }));
+      store.kindModes.news = mode;
+      const alerts: { title: string; counts: Record<string, number>; note?: string }[] = [];
+      await prepareCampaign(makeDeps(store, new FakeMail(), alerts), store.campaigns.get("n-1")!);
+      const hits = alerts.filter((a) => (a.note ?? "").includes("全員に送る許可がありますが"));
+      expect(hits).toHaveLength(1);
+      // 期限（送り始めから7日）を日本時間で出す
+      expect(hits[0].note).toContain("11/16 08:00");
+      expect(store.deliveries.filter((d) => d.audience === "all")).toHaveLength(0);
+    },
+  );
+
+  it("許可の前の文面は、スイッチが all 未満でも「許可があるのに」の知らせを出さない", async () => {
+    const { store, campaign } = seed(1);
+    store.kindModes.news = "owner";
+    const alerts: { note?: string }[] = [];
+    await prepareCampaign(makeDeps(store, new FakeMail(), alerts), campaign);
+    expect(alerts.some((a) => (a.note ?? "").includes("全員に送る許可がありますが"))).toBe(false);
   });
 
   it("オーナーだけ（owner モード）は、許可が無くても承認だけで送れる（今までどおり）", async () => {
@@ -163,7 +196,7 @@ describe("オーナーにだけ実物を送る口（sendOwnerPreview）", () => 
     ]);
     const mail = new FakeMail();
     const result = await sendOwnerPreview(makeDeps(store, mail), campaign.id);
-    expect(result).toEqual({ outcome: "done", counts: { sent: 1 } });
+    expect(result).toMatchObject({ outcome: "done", counts: { sent: 1 } });
     expect(mail.sent.map((m) => m.to)).toEqual(["owner@example.invalid"]);
     expect(mail.sent[0].subject).toBe("今週のBONOのお知らせ");
     expect(mail.sent[0].tags).toContainEqual({ name: "audience", value: "owner" });
@@ -177,7 +210,7 @@ describe("オーナーにだけ実物を送る口（sendOwnerPreview）", () => 
     store.kindModes.news = "off";
     store.settings.mode = "count";
     const mail = new FakeMail();
-    expect(await sendOwnerPreview(makeDeps(store, mail), campaign.id)).toEqual({ outcome: "done", counts: { sent: 1 } });
+    expect(await sendOwnerPreview(makeDeps(store, mail), campaign.id)).toMatchObject({ outcome: "done", counts: { sent: 1 } });
     expect(mail.sent).toHaveLength(1);
   });
 
@@ -205,10 +238,10 @@ describe("オーナーにだけ実物を送る口（sendOwnerPreview）", () => 
     const mail = new FakeMail();
     const deps = makeDeps(store, mail);
     await sendOwnerPreview(deps, campaign.id);
-    expect(await sendOwnerPreview(deps, campaign.id)).toEqual({ outcome: "done", counts: { already_sent: 1 } });
+    expect(await sendOwnerPreview(deps, campaign.id)).toMatchObject({ outcome: "done", counts: { already_sent: 1 } });
     expect(mail.sent).toHaveLength(1);
     store.campaigns.set(campaign.id, { ...campaign, body: "直した本文", contentVersion: 2, approvedVersion: 2 });
-    expect(await sendOwnerPreview(deps, campaign.id)).toEqual({ outcome: "done", counts: { sent: 1 } });
+    expect(await sendOwnerPreview(deps, campaign.id)).toMatchObject({ outcome: "done", counts: { sent: 1 } });
     expect(mail.sent).toHaveLength(2);
   });
 
@@ -233,5 +266,17 @@ describe("オーナーにだけ実物を送る口（sendOwnerPreview）", () => 
     await sendOwnerPreview(makeDeps(store, new FakeMail()), campaign.id);
     expect(store.deliveries.filter((d) => d.audience === "all")).toHaveLength(0);
     expect(store.campaigns.get(campaign.id)!.enqueuedAt).toBeNull();
+  });
+  it("全員に送るとしたら何人か（除外理由ごとの人数）を返す。書き出しはしない・個人情報は入れない", async () => {
+    const { store, campaign } = seed(3);
+    store.suppressed.set(uid(2), "bounced");
+    const result = await sendOwnerPreview(makeDeps(store, new FakeMail()), campaign.id);
+    expect(result).toEqual({
+      outcome: "done",
+      counts: { sent: 1 },
+      wouldSendToAll: { candidates: 3, willSend: 2, excluded: { suppressed: 1 } },
+    });
+    expect(JSON.stringify(result)).not.toContain(uid(1));
+    expect(store.deliveries.filter((d) => d.audience === "all")).toHaveLength(0);
   });
 });

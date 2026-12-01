@@ -49,7 +49,11 @@ describe("POST /api/member-mail/owner-preview", () => {
     const { POST } = await import("@/app/api/member-mail/owner-preview/route");
     const res = await POST(request(`?campaign=${CAMPAIGN}`));
     const json = await res.json();
-    expect(json).toEqual({ outcome: "done", counts: { sent: 1 } });
+    expect(json).toEqual({
+      outcome: "done",
+      counts: { sent: 1 },
+      wouldSendToAll: { candidates: 1, willSend: 1, excluded: {} },
+    });
     expect(JSON.stringify(json)).not.toContain("@");
     expect(mail.sent.map((m) => m.to)).toEqual(["owner@example.invalid"]);
   });

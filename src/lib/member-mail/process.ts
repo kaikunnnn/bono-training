@@ -160,7 +160,13 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
   const settings = await store.getSettings();
   if (!settings) return { outcome: "off" };
   const mode = effectiveMode(settings.mode, await store.getKindMode(campaign.kind));
-  if (mode === "off") return { outcome: "off" };
+  // 全員に送る許可があるのに、スイッチが all 未満で全員に書き出さない文面は、文面ごとに1件知らせる（#366。
+  // 送り始めから7日を過ぎると拾われなくなるため、黙って期限切れにしない）。count のときは人数のお知らせに書き足す
+  const releasedButHeld = !campaign.enqueuedAt && mode !== "all" && isReleasedForAll(campaign);
+  if (mode === "off") {
+    if (releasedButHeld) await notifyReleasedButHeld(deps, campaign, mode);
+    return { outcome: "off" };
+  }
 
   const def = TARGETS[campaign.kind];
   if (!def) return { outcome: "unsupported_kind" };
@@ -179,7 +185,10 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
         ...prefixKeys("excluded_", count.excluded),
         cancel_scheduled: count.cancelScheduled,
       },
-      note: blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
+      note: [
+        blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
+        releasedButHeld ? releasedButHeldNote(campaign, mode) : "",
+      ].join(""),
       people: await selectionPeople(deps, selection, "送るとしたら"),
     });
     logEvent("counted", { campaignId: campaign.id, willSend: count.willSend });
@@ -206,6 +215,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
       contentVersion: campaign.contentVersion,
     }));
     const inserted = rows.length > 0 ? await store.insertDeliveries(rows) : 0;
+    if (releasedButHeld) await notifyReleasedButHeld(deps, campaign, mode);
     logEvent("enqueued_owner", { campaignId: campaign.id, inserted });
     return { outcome: "enqueued", audience: "owner", inserted };
   }
@@ -380,6 +390,37 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   return { outcome: "enqueued", audience: "all", inserted, count };
 }
 
+/** 1回分の文面が、承認と全員に送る許可の両方を今の版に持っているか */
+function isReleasedForAll(campaign: Campaign): boolean {
+  return getCampaignBlockReason(campaign) === null && getReleaseBlockReason(campaign) === null;
+}
+
+/** 許可した文面が拾われなくなる時刻（送り始めから7日。store.ts の DUE_WINDOW_MS と同じ） */
+const RELEASE_WINDOW_MS = 7 * DAY_MS;
+
+function jstDateTimeLabel(at: Date): string {
+  const j = new Date(at.getTime() + 9 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${j.getUTCMonth() + 1}/${j.getUTCDate()} ${pad(j.getUTCHours())}:${pad(j.getUTCMinutes())}`;
+}
+
+function releasedButHeldNote(campaign: Campaign, mode: MailMode): string {
+  const deadline = campaign.scheduledAt ? new Date(campaign.scheduledAt.getTime() + RELEASE_WINDOW_MS) : null;
+  return [
+    `全員に送る許可がありますが、スイッチが ${mode} のため全員には書き出していません。`,
+    deadline ? `${jstDateTimeLabel(deadline)}（日本時間）までに全体と種類を all にしないと、この文面は送られずに終わります。` : "",
+  ].join("");
+}
+
+async function notifyReleasedButHeld(deps: MailDeps, campaign: Campaign, mode: MailMode) {
+  await deps.notifyOps({
+    title: `全員に送る許可がありますが、まだ書き出していません（${campaign.label}）`,
+    counts: { [`released_mode_${mode}`]: 1 },
+    note: releasedButHeldNote(campaign, mode),
+  });
+  logEvent("released_but_held", { campaignId: campaign.id, mode });
+}
+
 async function blockStanding(deps: MailDeps, campaign: Campaign, reason: string): Promise<PrepareResult> {
   await deps.notifyOps({ title: `送る準備を止めました（${campaign.label}）`, counts: { [reason]: 1 } });
   logEvent("prepare_blocked", { campaignId: campaign.id, reason });
@@ -440,7 +481,12 @@ interface Ctx {
   status: DeliveryStatus;
   /** オーナーにだけ実物を送る口（sendOwnerPreview）から呼ばれた。オーナー確認用の行だけに効く */
   ownerPreview?: boolean;
+  /** 許可が無くて止めた行を文面ごとにまとめる入れ物（runSendBatch が最後に文面ごとに1件だけ知らせる） */
+  releaseHolds?: ReleaseHolds;
 }
+
+/** 文面ID → 止めた理由と行数（全員に送る許可が無くて送る直前に止めた行。#366） */
+type ReleaseHolds = Map<string, { label: string; reason: string; rows: number }>;
 
 async function finish(ctx: Ctx, patch: DeliveryPatch, outcome: DeliveryOutcome): Promise<DeliveryOutcome> {
   const ok = await ctx.deps.store.update(ctx.row.id, ctx.token, ctx.status, { ...patch, release: true });
@@ -496,11 +542,17 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
     return backToQueue(ctx, blockReason, "blocked");
   }
   // 1回分の文面を全員に送るのは「全員に送る許可」が今の版にあるときだけ（#366。書き出しのあとに文面を直すと外れる）
+  // 止めた行は翌日（日本時間の0時）まで待たせる（毎回の実行で拾い直して知らせ続けない）。知らせは文面ごとに1件
   if (row.audience === "all") {
     const releaseReason = getReleaseBlockReason(campaign);
     if (releaseReason) {
-      await deps.notifyOps({ title: "全員に送る許可が無いため送信を止めました", counts: { [releaseReason]: 1 } });
-      return backToQueue(ctx, releaseReason, "blocked");
+      if (ctx.releaseHolds) {
+        const cur = ctx.releaseHolds.get(campaign.id);
+        ctx.releaseHolds.set(campaign.id, { label: campaign.label, reason: releaseReason, rows: (cur?.rows ?? 0) + 1 });
+      } else {
+        await notifyReleaseHold(deps, campaign.label, releaseReason, 1);
+      }
+      return backToQueue(ctx, releaseReason, "blocked", new Date(jstDayStart(deps.now()).getTime() + DAY_MS));
     }
   }
   // オーナー確認は、その版を見るためのもの。版が変わったら送らない（新しい版で改めて書き出す）
@@ -635,12 +687,20 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
   }
 }
 
+async function notifyReleaseHold(deps: MailDeps, label: string, reason: string, rows: number) {
+  await deps.notifyOps({
+    title: `全員に送る許可が無いため送信を止めました（${label}）`,
+    counts: { [reason]: rows },
+    note: "許可し直すと、翌日（日本時間）以降の実行で送ります。",
+  });
+}
+
 export async function processDelivery(
   deps: MailDeps,
   deliveryId: string,
   /** 確保できた行と結果を受け取る（327-J: 送信の結果に名前を出すため） */
   onDone?: (row: DeliveryRow, outcome: DeliveryOutcome) => void,
-  options: { ownerPreview?: boolean } = {},
+  options: { ownerPreview?: boolean; releaseHolds?: ReleaseHolds } = {},
 ): Promise<DeliveryOutcome> {
   const token = deps.newToken();
   const start = deps.now();
@@ -652,7 +712,14 @@ export async function processDelivery(
     return "error";
   }
   if (!row) return "not_claimed";
-  const ctx: Ctx = { deps, row, token, status: "processing", ownerPreview: options.ownerPreview };
+  const ctx: Ctx = {
+    deps,
+    row,
+    token,
+    status: "processing",
+    ownerPreview: options.ownerPreview,
+    releaseHolds: options.releaseHolds,
+  };
   let outcome: DeliveryOutcome;
   try {
     outcome = await runDelivery(ctx);
@@ -689,6 +756,7 @@ export async function runSendBatch(
   const startedAt = deps.now();
   const outcomes: Partial<Record<DeliveryOutcome, number>> = {};
   const done: { row: DeliveryRow; outcome: DeliveryOutcome }[] = [];
+  const releaseHolds: ReleaseHolds = new Map();
   let processed = 0;
 
   const staleSending = await store.markStaleSending(new Date(startedAt.getTime() - STALE_SENDING_MS));
@@ -717,7 +785,7 @@ export async function runSendBatch(
     for (const id of ids) {
       if (remaining <= 0) break;
       if (deps.now().getTime() - startedAt.getTime() > timeBudgetMs) break;
-      const outcome = await processDelivery(deps, id, (row, o) => done.push({ row, outcome: o }));
+      const outcome = await processDelivery(deps, id, (row, o) => done.push({ row, outcome: o }), { releaseHolds });
       outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
       processed += 1;
       if (outcome === "sent" || outcome === "needs_review") remaining -= 1;
@@ -727,6 +795,7 @@ export async function runSendBatch(
   } finally {
     await store.releaseRunLock();
   }
+  for (const hold of releaseHolds.values()) await notifyReleaseHold(deps, hold.label, hold.reason, hold.rows);
 
   const counts = outcomes as Record<string, number>;
   if (processed > 0) {
@@ -792,7 +861,17 @@ export type OwnerPreviewResult =
   | { outcome: "blocked"; reason: string }
   | { outcome: "no_owner" }
   | { outcome: "daily_limit" }
-  | { outcome: "done"; counts: Record<string, number> };
+  | { outcome: "done"; counts: Record<string, number>; wouldSendToAll: WouldSendToAll | null };
+
+/**
+ * 全員に送るとしたら何人か（許可の前に人数を見るため。#366）。人数と除外理由ごとの人数だけで、名前・アドレス・user_id は入れない。
+ * 「今週もう送った」は今の時点の数え方（実際に送る週が違えば変わる）
+ */
+export interface WouldSendToAll {
+  candidates: number;
+  willSend: number;
+  excluded: Record<string, number>;
+}
 
 /**
  * 1回分の文面1つを、オーナー（member_mail_settings.owner_user_ids）にだけ、すぐ送る（手動の実行だけ。cron には入れない）。
@@ -810,6 +889,8 @@ export type OwnerPreviewResult =
  * - 同じ版・同じ人には1回だけ（一意制約）。もう送った行はもう一度送らない（already_sent で数える）
  * - 送れなかった行（速さの上限など）は待ち行列に残り、次にこの口を叩いたときか、
  *   全体・種類がオーナー以上のときの定期の実行で送られる（それ以外の定期の実行では paused のまま）
+ * - あわせて「全員に送るとしたら何人か」（wouldSendToAll）を返す。人数だけ出す（count）と同じ選び方で、書き出しはしない。
+ *   種類に対象の決まり（TARGETS）が無い・読めないときは null
  * 返すのは件数だけ（個人情報なし）。
  */
 export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Promise<OwnerPreviewResult> {
@@ -829,6 +910,8 @@ export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Prom
   if (settings.dailyLimit - (await store.countSentSince(jstDayStart(now))) < owners.length) {
     return { outcome: "daily_limit" };
   }
+
+  const wouldSendToAll = await countWouldSendToAll(deps, campaign, now);
 
   const category = CATEGORY_OF_KIND[campaign.kind];
   await store.insertDeliveries(
@@ -856,5 +939,19 @@ export async function sendOwnerPreview(deps: MailDeps, campaignId: string): Prom
     if (outcome === "failed_stop" || outcome === "throttled" || outcome === "not_configured") break;
   }
   logEvent("owner_preview", { campaignId: campaign.id, counts });
-  return { outcome: "done", counts };
+  return { outcome: "done", counts, wouldSendToAll };
+}
+
+async function countWouldSendToAll(deps: MailDeps, campaign: Campaign, now: Date): Promise<WouldSendToAll | null> {
+  const def = TARGETS[campaign.kind];
+  if (!def) return null;
+  try {
+    const selection = await selectTargets(deps.store, def, campaign.id, now);
+    const count = summarize(campaign.kind, "all", true, selection, now);
+    return { candidates: count.candidates, willSend: count.willSend, excluded: count.excluded };
+  } catch (error) {
+    // 人数が読めなくても、オーナーへの実物は送る
+    console.error("[member-mail] owner preview count failed:", error instanceof Error ? error.message : "unknown");
+    return null;
+  }
 }

@@ -238,9 +238,11 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .order("scheduled_at", { ascending: true })
         .limit(20);
       if (error) fail("campaign list", error);
-      // 常設の文面（standing_key あり）は listStandingCampaigns で別に扱う。
-      // 全員に送る許可（release_version）が無い文面も外す（#366。許可のときに scheduled_at を入れる決まり）。
-      // 列名で絞ると、マイグレーション前に動いたとき weekly まで止まるので、読んだあとに外す
+      // 読んだあとに2つを外す（列名で絞ると、列が無いときに読み出し自体が失敗して cron 全体が 500 になるため）:
+      // - 常設の文面（standing_key あり）は listStandingCampaigns で別に扱う
+      // - 全員に送る許可（release_version）が無い文面（#366。許可のときに scheduled_at を入れる決まり）
+      // ★release_version の列が無い（20261201000000 のマイグレーション前）と、どの行も releaseVersion が null になり、
+      //   1回分の文面はすべて拾われない（weekly も含めて送らない側に倒れる）。マイグレーションを先に当てること
       return (data ?? [])
         .map((r) => mapCampaign(r as DbRow))
         .filter((c) => !c.standingKey && (c.releaseVersion ?? null) !== null);
