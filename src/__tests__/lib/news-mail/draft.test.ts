@@ -69,7 +69,7 @@ describe("オーナーに渡すコマンド（エージェントは本番の鍵�
 
   it("コマンド A: 本体のチェックアウトに cd して prepare.ts（鍵は --keys-file の既定のファイル。--replace は明示したときだけ）", () => {
     expect(commandA({ draftPath: "/work/drafts/12-7.md" })).toBe(
-      "! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/prepare.ts '/work/drafts/12-7.md' --production",
+      "! cd '/Users/kaitakumi/orca/workspaces/bono-training/news-mail-ops' && npx tsx scripts/news-mail/prepare.ts '/work/drafts/12-7.md' --production",
     );
     expect(commandA({ draftPath: "/d.md", replace: true })).toContain("prepare.ts '/d.md' --replace --production");
     expect(commandA({ draftPath: "/d.md" })).not.toContain(".env.local");
@@ -79,11 +79,11 @@ describe("オーナーに渡すコマンド（エージェントは本番の鍵�
     const sendAt = new Date("2026-12-06T23:00:00Z");
     expect(jstIso(sendAt)).toBe("2026-12-07T08:00:00+09:00");
     expect(commandB({ campaignId: ID, contentVersion: 2, sendAt, draftPath: "/work/drafts/12-7.md" })).toBe(
-      `! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/decide.ts release --campaign ${ID} --version 2 --at 2026-12-07T08:00:00+09:00 --file '/work/drafts/12-7.md' --production`,
+      `! cd '/Users/kaitakumi/orca/workspaces/bono-training/news-mail-ops' && npx tsx scripts/news-mail/decide.ts release --campaign ${ID} --version 2 --at 2026-12-07T08:00:00+09:00 --file '/work/drafts/12-7.md' --production`,
     );
     expect(releaseSql(ID, 2, sendAt)).toBe(`SELECT public.member_mail_release_campaign('${ID}', 2, '2026-12-07T08:00:00+09:00');`);
     expect(commandClose({ campaignId: ID })).toBe(
-      `! cd '/Users/kaitakumi/Documents/bono-training' && npx tsx scripts/news-mail/decide.ts close --campaign ${ID} --production`,
+      `! cd '/Users/kaitakumi/orca/workspaces/bono-training/news-mail-ops' && npx tsx scripts/news-mail/decide.ts close --campaign ${ID} --production`,
     );
   });
 

@@ -95,10 +95,10 @@ export function jstIso(at: Date): string {
 export const ZONED_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
- * オーナーが本番で使うチェックアウト（マージ後に git pull したもの）。コマンド A/B はここに cd して実行する。
+ * お知らせメール専用の作業フォルダ（origin/main を detach で置いた git worktree。毎回 `git fetch && git checkout --detach origin/main` で最新にする）。コマンド A/B はここに cd して実行する。
  * 本番の鍵はリポジトリの .env.local ではなく、--keys-file（既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）から読む
  */
-export const MAIN_CHECKOUT = "/Users/kaitakumi/Documents/bono-training";
+export const MAIN_CHECKOUT = "/Users/kaitakumi/orca/workspaces/bono-training/news-mail-ops";
 
 function ownerBang(cwd: string, inner: string): string {
   return `! cd ${shellQuote(cwd)} && ${inner}`;
