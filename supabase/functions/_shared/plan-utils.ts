@@ -131,3 +131,107 @@ export function derivePlanFromPrice(price: StripePriceLike | null | undefined): 
   // 判定不能 → null（standard/1 に握り潰さない）
   return null;
 }
+
+// ============================================================================
+// 課金時のプラン判定（入会・更新の支払い・プラン変更・旧サイト同期で共通）
+//   - 決めるのは Stripe の Price（実際に請求している価格）。決済画面に付けたメモ（metadata）は
+//     価格から種類が分からないときの手がかりにだけ使う（2026-12-02: 入会時にメモの期間が無く
+//     3ヶ月の人が1ヶ月と書かれた件の恒久対策）。
+//   - 期間は Price の recurring.interval_count（1 or 3）があれば必ずそれに合わせる。
+//     種類が分からない legacy 価格でも、期間まで 1 に倒さない。
+// ============================================================================
+
+/** 現行4価格の Price ID（環境変数から渡す。無いものは undefined） */
+export interface CurrentPriceIds {
+  standard1m?: string | null;
+  standard3m?: string | null;
+  feedback1m?: string | null;
+  feedback3m?: string | null;
+}
+
+/** 決済画面に付けたメモ（session.metadata）のうちプランに関わるもの */
+export interface PlanMetadataHint {
+  plan_type?: string | null;
+  duration?: string | number | null;
+}
+
+/**
+ * どこから決めたか。
+ * price_id: 現行価格の ID 一致 / derived: 価格の中身から導出 /
+ * metadata: 種類が価格から分からずメモから / fallback: どれも無く standard
+ */
+export type PlanSource = "price_id" | "derived" | "metadata" | "fallback";
+
+export interface ResolvedPlan extends PlanInfo {
+  source: PlanSource;
+  /** 価格から決めた結果とメモが食い違ったとき true（ログで警告を出すため） */
+  metadataMismatch: boolean;
+  /** 種類・期間の判定で recurring に合わせて期間を直したとき true */
+  durationFromRecurring: boolean;
+}
+
+const PLAN_TYPES = ["standard", "feedback"];
+
+function hintPlanType(hint?: PlanMetadataHint | null): string | null {
+  const v = hint?.plan_type;
+  return typeof v === "string" && PLAN_TYPES.includes(v) ? v : null;
+}
+
+function hintDuration(hint?: PlanMetadataHint | null): number | null {
+  const raw = hint?.duration;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? parseInt(raw, 10) : NaN;
+  return n === 1 || n === 3 ? n : null;
+}
+
+/** Price の請求間隔（1 or 3 ヶ月）。月単位で 1・3 以外なら null */
+export function recurringMonths(price: StripePriceLike | null | undefined): number | null {
+  const r = price?.recurring;
+  if (!r || (r.interval && r.interval !== "month")) return null;
+  return r.interval_count === 1 || r.interval_count === 3 ? r.interval_count : null;
+}
+
+/**
+ * Stripe Price（＋任意で決済画面のメモ）から plan_type / duration を決める。純粋関数。
+ *
+ * 種類（plan_type）: 現行価格の ID 一致 → 価格の中身から導出 → メモ → standard
+ * 期間（duration）: 価格の請求間隔（1 or 3）があれば常にそれ。無ければ上と同じ順
+ */
+export function resolvePlanInfo(
+  price: StripePriceLike | null | undefined,
+  ids: CurrentPriceIds,
+  hint?: PlanMetadataHint | null,
+): ResolvedPlan {
+  const id = price?.id;
+  let base: PlanInfo | null = null;
+  let source: PlanSource = "fallback";
+  if (id && id === ids.standard1m) base = { planType: "standard", duration: 1 };
+  else if (id && id === ids.standard3m) base = { planType: "standard", duration: 3 };
+  else if (id && id === ids.feedback1m) base = { planType: "feedback", duration: 1 };
+  else if (id && id === ids.feedback3m) base = { planType: "feedback", duration: 3 };
+  if (base) source = "price_id";
+  if (!base) {
+    const derived = derivePlanFromPrice(price);
+    if (derived) {
+      base = derived;
+      source = "derived";
+    }
+  }
+  const hintType = hintPlanType(hint);
+  const hintDur = hintDuration(hint);
+  if (!base) {
+    if (hintType) {
+      base = { planType: hintType, duration: hintDur ?? 1 };
+      source = "metadata";
+    } else {
+      base = { planType: "standard", duration: hintDur ?? 1 };
+      source = "fallback";
+    }
+  }
+  const months = recurringMonths(price);
+  const durationFromRecurring = months !== null && months !== base.duration;
+  const duration = months ?? base.duration;
+  const planType = base.planType;
+  const metadataMismatch =
+    (hintType !== null && hintType !== planType) || (hintDur !== null && hintDur !== duration);
+  return { planType, duration, source, metadataMismatch, durationFromRecurring };
+}

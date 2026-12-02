@@ -8,7 +8,7 @@ import { createStripeClient, getWebhookSecret } from "../_shared/stripe-helpers.
 import Stripe from "https://esm.sh/stripe@17.7.0";
 import { sendEmailSafe } from "../_shared/resend.ts";
 import { generateWelcomeEmail, generateCancellationEmail, generatePlanChangeEmail, getPlanDisplayName } from "../_shared/email-templates.ts";
-import { derivePlanFromPrice } from "../_shared/plan-utils.ts";
+import { resolvePlanInfo } from "../_shared/plan-utils.ts";
 import { resolveSourceGroupPatch } from "../_shared/pricing-source.ts";
 import {
   ATTRIBUTION_COLUMNS,
@@ -41,52 +41,58 @@ function determineMembershipAccess(planType: string): boolean {
 /**
  * Stripe Price から plan_type / duration を解決する（S4）。
  *
- * 判定順:
- *  Tier 1: env-var の price ID 完全一致（現行価格。既存挙動を維持）。
- *  Tier 2/3: legacy price を derivePlanFromPrice でオブジェクトから導出。
- *  導出不能: 既存フォールバック（standard/1）に warn ログで倒す（挙動変更は最小限）。
+ * 判定は _shared/plan-utils.ts の resolvePlanInfo（純粋関数・テストあり）:
+ *  種類: env-var の price ID 完全一致 → legacy price を derivePlanFromPrice で導出 → metadata → standard。
+ *  期間: 価格の請求間隔（recurring.interval_count が 1 or 3）があれば常にそれ（種類が分からなくても 1 に倒さない）。
+ *  入会時（checkout.session.completed）も metadata ではなく価格で決める（2026-12-02）。
  *
  * @param price - Stripe Price オブジェクト（items[0].price）
  * @param context - ログ用のイベント名
+ * @param metadata - 決済画面に付けたメモ（入会時だけ。価格から種類が分からないときの手がかり）
  */
 function resolvePlanFromPrice(
   price: any,
-  context: string
+  context: string,
+  metadata?: { plan_type?: string | null; duration?: string | number | null } | null
 ): { planType: string; duration: number } {
   const envPrefix = ENVIRONMENT === "test" ? "STRIPE_TEST_" : "STRIPE_";
-  const STANDARD_1M = Deno.env.get(`${envPrefix}STANDARD_1M_PRICE_ID`);
-  const STANDARD_3M = Deno.env.get(`${envPrefix}STANDARD_3M_PRICE_ID`);
-  const FEEDBACK_1M = Deno.env.get(`${envPrefix}FEEDBACK_1M_PRICE_ID`);
-  const FEEDBACK_3M = Deno.env.get(`${envPrefix}FEEDBACK_3M_PRICE_ID`);
-
-  const priceId = price?.id;
-
-  // Tier 1: 現行 price ID の完全一致
-  if (priceId === STANDARD_1M) return { planType: "standard", duration: 1 };
-  if (priceId === STANDARD_3M) return { planType: "standard", duration: 3 };
-  if (priceId === FEEDBACK_1M) return { planType: "feedback", duration: 1 };
-  if (priceId === FEEDBACK_3M) return { planType: "feedback", duration: 3 };
-
-  // Tier 2/3: legacy price をオブジェクトから導出
-  const derived = derivePlanFromPrice(price);
-  if (derived) {
-    console.warn(
-      `⚠️ [LIVE環境] 未知のPrice ID (${context}) をオブジェクトから導出: ${priceId} → ${derived.planType}/${derived.duration}ヶ月`
-    );
-    return derived;
-  }
-
-  // 導出不能 → 既存フォールバック（standard/1）。fail loud で price 情報を残す。
-  console.warn(
-    `⚠️ [LIVE環境] 未知のPrice ID (${context}) を導出できず standard/1 にフォールバック: ${priceId}`,
+  const resolved = resolvePlanInfo(
+    price,
     {
-      unit_amount: price?.unit_amount,
-      nickname: price?.nickname,
-      recurring: price?.recurring,
-      product: price?.product,
-    }
+      standard1m: Deno.env.get(`${envPrefix}STANDARD_1M_PRICE_ID`),
+      standard3m: Deno.env.get(`${envPrefix}STANDARD_3M_PRICE_ID`),
+      feedback1m: Deno.env.get(`${envPrefix}FEEDBACK_1M_PRICE_ID`),
+      feedback3m: Deno.env.get(`${envPrefix}FEEDBACK_3M_PRICE_ID`),
+    },
+    metadata
   );
-  return { planType: "standard", duration: 1 };
+  const priceId = price?.id;
+  if (resolved.source === "derived") {
+    console.warn(
+      `⚠️ [LIVE環境] 未知のPrice ID (${context}) をオブジェクトから導出: ${priceId} → ${resolved.planType}/${resolved.duration}ヶ月`
+    );
+  } else if (resolved.source === "metadata" || resolved.source === "fallback") {
+    // fail loud で price 情報を残す（種類は価格から分からなかった。期間は請求間隔があればそれに合わせている）
+    console.warn(
+      `⚠️ [LIVE環境] 未知のPrice ID (${context}) の種類を価格から導出できず ${resolved.source} で決定: ${priceId} → ${resolved.planType}/${resolved.duration}ヶ月`,
+      {
+        unit_amount: price?.unit_amount,
+        nickname: price?.nickname,
+        recurring: price?.recurring,
+        product: price?.product,
+      }
+    );
+  }
+  if (resolved.durationFromRecurring) {
+    console.warn(`⚠️ [LIVE環境] (${context}) 期間を価格の請求間隔に合わせました: ${priceId} → ${resolved.duration}ヶ月`);
+  }
+  if (resolved.metadataMismatch) {
+    console.warn(
+      `⚠️ [LIVE環境] (${context}) 決済画面のメモと価格のプランが食い違い。価格を採用: ` +
+        `メモ=${metadata?.plan_type}/${metadata?.duration} → 価格=${resolved.planType}/${resolved.duration}ヶ月 (${priceId})`
+    );
+  }
+  return { planType: resolved.planType, duration: resolved.duration };
 }
 
 Deno.serve(async (req) => {
@@ -631,13 +637,19 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
       console.warn("⚠️ [LIVE環境] 領収書宛名の反映に失敗（続行）:", receiptNameError);
     }
 
-    // メタデータからプラン情報を取得
-    const planType = session.metadata?.plan_type || "standard";
-    const duration = parseInt(session.metadata?.duration || "1");
     const replaceSubscriptionId = session.metadata?.replace_subscription_id; // 既存サブスクリプションのID
 
     // 金額情報を取得
     const items = subscription.items.data;
+
+    // プラン情報は実際に請求している価格から決める（メモは価格から種類が分からないときの手がかりだけ）。
+    // 2026-12-02: メモに期間が無く、3ヶ月の人が1ヶ月と書かれていたため
+    // アイテムが無い（通常は起きない）ときは価格が無いので、メモで決める（以前と同じ動き）
+    const { planType, duration } = resolvePlanFromPrice(
+      items?.[0]?.price ?? null,
+      "checkout.session.completed",
+      session.metadata
+    );
     let amount = 0;
     if (items && items.length > 0 && items[0].price.unit_amount) {
       amount = items[0].price.unit_amount;

@@ -157,3 +157,89 @@ Deno.test("standard と feedback の両キーワードが混在 → Tier2を諦�
   // 名称は曖昧 → amountテーブルで feedback/1
   assertEquals(derivePlanFromPrice(price), { planType: "feedback", duration: 1 });
 });
+
+// ---- resolvePlanInfo（課金時のプラン判定。価格を優先し、メモは手がかりだけ） ----
+import { resolvePlanInfo } from "./plan-utils.ts";
+
+const IDS = {
+  standard1m: "price_std1",
+  standard3m: "price_std3",
+  feedback1m: "price_fb1",
+  feedback3m: "price_fb3",
+};
+
+Deno.test("resolvePlanInfo: 現行3ヶ月の価格でメモに期間が無い → standard/3（9/12〜14 の件）", () => {
+  const r = resolvePlanInfo(
+    { id: "price_std3", unit_amount: 17400, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+    { plan_type: "standard" },
+  );
+  assertEquals([r.planType, r.duration, r.source], ["standard", 3, "price_id"]);
+  assertEquals(r.metadataMismatch, false);
+});
+
+Deno.test("resolvePlanInfo: メモが空 → 価格で決める", () => {
+  const r = resolvePlanInfo(
+    { id: "price_fb3", unit_amount: 41400, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+    {},
+  );
+  assertEquals([r.planType, r.duration], ["feedback", 3]);
+});
+
+Deno.test("resolvePlanInfo: メモと価格が食い違う → 価格を採用し、食い違いの印", () => {
+  const r = resolvePlanInfo(
+    { id: "price_std3", unit_amount: 17400, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+    { plan_type: "standard", duration: "1" },
+  );
+  assertEquals([r.planType, r.duration], ["standard", 3]);
+  assertEquals(r.metadataMismatch, true);
+});
+
+Deno.test("resolvePlanInfo: 種類が分からない legacy 3ヶ月(26,400円)でも期間は3", () => {
+  const r = resolvePlanInfo(
+    { id: "price_legacy", unit_amount: 26400, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+    null,
+  );
+  assertEquals([r.planType, r.duration, r.source], ["standard", 3, "fallback"]);
+});
+
+Deno.test("resolvePlanInfo: 種類が分からない価格はメモの種類を使い、期間は価格", () => {
+  const r = resolvePlanInfo(
+    { id: "price_legacy", unit_amount: 99999, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+    { plan_type: "feedback", duration: "1" },
+  );
+  assertEquals([r.planType, r.duration, r.source], ["feedback", 3, "metadata"]);
+  assertEquals(r.metadataMismatch, true);
+});
+
+Deno.test("resolvePlanInfo: 価格が無い（アイテム無し）→ メモで決める（以前と同じ）", () => {
+  const r = resolvePlanInfo(null, IDS, { plan_type: "feedback", duration: "3" });
+  assertEquals([r.planType, r.duration, r.source], ["feedback", 3, "metadata"]);
+});
+
+Deno.test("resolvePlanInfo: 価格もメモも無い → standard/1（以前と同じ）", () => {
+  const r = resolvePlanInfo(null, IDS, null);
+  assertEquals([r.planType, r.duration, r.source], ["standard", 1, "fallback"]);
+});
+
+Deno.test("resolvePlanInfo: 現行1ヶ月の価格 → standard/1、メモの変な値は無視", () => {
+  const r = resolvePlanInfo(
+    { id: "price_std1", unit_amount: 6800, recurring: { interval: "month", interval_count: 1 } },
+    IDS,
+    { plan_type: "premium", duration: "x" },
+  );
+  assertEquals([r.planType, r.duration, r.source], ["standard", 1, "price_id"]);
+  assertEquals(r.metadataMismatch, false);
+});
+
+Deno.test("resolvePlanInfo: legacy standard 3ヶ月(11,940円) → derived standard/3", () => {
+  const r = resolvePlanInfo(
+    { id: "price_old", unit_amount: 11940, recurring: { interval: "month", interval_count: 3 } },
+    IDS,
+  );
+  assertEquals([r.planType, r.duration, r.source], ["standard", 3, "derived"]);
+});
