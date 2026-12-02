@@ -179,6 +179,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
     await store.saveCount(campaign.id, count, now);
     await deps.notifyOps({
       title: countedTitle(campaign.label),
+      routine: true,
       counts: {
         candidates: count.candidates,
         will_send: count.willSend,
@@ -247,6 +248,7 @@ export async function prepareCampaign(deps: MailDeps, campaign: Campaign): Promi
   await store.markEnqueued(campaign.id, now);
   await deps.notifyOps({
     title: `全員に送る準備をしました（${campaign.label}）`,
+    routine: true,
     counts: { queued: inserted, ...prefixKeys("excluded_", count.excluded) },
     people: await selectionPeople(deps, selection, "送る"),
   });
@@ -354,6 +356,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
     }
     await deps.notifyOps({
       title: countedTitle(campaign.label),
+      routine: true,
       counts: {
         candidates: count.candidates,
         will_send: count.willSend,
@@ -382,6 +385,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   if (inserted > 0) {
     await deps.notifyOps({
       title: `今日の対象を送る準備をしました（${campaign.label}）`,
+      routine: true,
       counts: { queued: inserted, ...prefixKeys("excluded_", count.excluded), ...slackLines },
       people: await selectionPeople(deps, selection, "送る"),
     });
@@ -841,6 +845,7 @@ export async function runSendBatch(
     );
     await deps.notifyOps({
       title: problems ? "送信の結果（確認が必要なものがあります）" : "送信の結果",
+      routine: !problems,
       counts,
       people: await sendResultPeople(deps, done),
     });
