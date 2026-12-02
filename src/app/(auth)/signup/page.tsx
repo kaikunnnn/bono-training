@@ -12,6 +12,7 @@ import { TabGroup } from "@/components/ui/tab-group";
 import { Mail, Lock, UserPlus, AlertCircle } from "lucide-react";
 import { RegistrationFlowGuide } from "@/components/auth/RegistrationFlowGuide";
 import { PasswordRequirements } from "@/components/auth/PasswordRequirements";
+import { SignupPlanSummary } from "@/components/auth/SignupPlanSummary";
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MIN_LENGTH_LABEL,
@@ -29,6 +30,7 @@ import {
 import { signUp } from "../actions";
 import { createClient } from "@/lib/supabase/client";
 import { sanitizeRedirect } from "@/lib/safe-redirect";
+import { parseSignupPlanIntent } from "@/lib/pricing/intent";
 
 type TabId = "new" | "bono-member";
 
@@ -38,11 +40,13 @@ export default function SignupPage() {
   const redirectTo = searchParams.get("redirectTo");
   // プランを選んでから来た人か（GA4 で分けて見る。#320）
   const hasPlan = !!redirectTo?.includes("intent_plan");
+  // 表示の出し分け用: 料金ページで正しい形のプランを選んで来た人だけ「BONOをはじめよう」の流れにする。
+  // 計測（hasPlan）とは別に、形まで確かめる（形が違えば今の登録画面のまま）
+  const planIntent = parseSignupPlanIntent(redirectTo);
 
   const [activeTab, setActiveTab] = useState<TabId>("new");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,11 +77,6 @@ export default function SignupPage() {
       trackSignupError("password_too_short", hasPlan);
       return;
     }
-    if (password !== confirmPassword) {
-      setError("パスワードが一致しません");
-      trackSignupError("password_mismatch", hasPlan);
-      return;
-    }
 
     setIsSubmitting(true);
 
@@ -85,7 +84,9 @@ export default function SignupPage() {
       const formData = new FormData();
       formData.append("email", email);
       formData.append("password", password);
-      formData.append("confirmPassword", confirmPassword);
+      // 確認欄は廃止（オーナー決定 2026-12-02: 間違えてもパスワード再設定で戻せる）。
+      // サーバー側（actions.ts）の一致チェックには触らないため、同じ値を送る。
+      formData.append("confirmPassword", password);
       if (redirectTo) {
         formData.append("redirectTo", redirectTo);
       }
@@ -116,17 +117,21 @@ export default function SignupPage() {
   return (
     <div className="container max-w-md mx-auto py-10">
       <h1 className="text-2xl font-bold mb-6 font-noto-sans-jp text-text-primary">
-        新規登録
+        {planIntent ? "BONOをはじめよう" : "新規登録"}
       </h1>
 
-      <TabGroup
-        tabs={[
-          { id: "new", label: "新規登録" },
-          { id: "bono-member", label: "BONO会員の方" },
-        ]}
-        activeTabId={activeTab}
-        onTabChange={(id) => setActiveTab(id as TabId)}
-      />
+      {planIntent ? (
+        <SignupPlanSummary intent={planIntent} />
+      ) : (
+        <TabGroup
+          tabs={[
+            { id: "new", label: "新規登録" },
+            { id: "bono-member", label: "BONO会員の方" },
+          ]}
+          activeTabId={activeTab}
+          onTabChange={(id) => setActiveTab(id as TabId)}
+        />
+      )}
 
       {/* 新規登録タブ: メール/パスワードで直接登録 */}
       {activeTab === "new" && (
@@ -180,28 +185,11 @@ export default function SignupPage() {
                   />
                 </div>
                 <div id="signup-password-requirements">
-                  <PasswordRequirements password={password} confirmPassword={confirmPassword} />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="signup-confirm">パスワード（確認）</Label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    id="signup-confirm"
-                    type="password"
-                    placeholder="もう一度入力"
-                    className="pl-10"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    required
-                    minLength={PASSWORD_MIN_LENGTH}
-                    autoComplete="new-password"
-                  />
+                  <PasswordRequirements password={password} />
                 </div>
               </div>
             </CardContent>
-            <CardFooter>
+            <CardFooter className={planIntent ? "flex-col gap-3" : undefined}>
               <Button
                 type="submit"
                 size="large"
@@ -209,9 +197,17 @@ export default function SignupPage() {
                 disabled={isSubmitting}
                 onClick={() => trackSignupStep("signup_click", hasPlan)}
               >
-                <UserPlus className="mr-2 h-4 w-4" />
-                {isSubmitting ? "登録中..." : "アカウントを作成"}
+                {/* プランを選んで来た人の「支払いへ進む」はアイコンなし（デザイン確定 2026-12-02） */}
+                {!planIntent && <UserPlus className="mr-2 h-4 w-4" />}
+                {isSubmitting ? "登録中..." : planIntent ? "支払いへ進む" : "アカウントを作成"}
               </Button>
+              {planIntent && (
+                <p className="text-center text-xs text-muted-foreground font-noto-sans-jp">
+                  {/* 折り返すときは文の切れ目で */}
+                  <span className="inline-block">お支払いは次の画面です。</span>
+                  <span className="inline-block">この画面では請求されません</span>
+                </p>
+              )}
             </CardFooter>
           </form>
         </Card>
@@ -226,10 +222,25 @@ export default function SignupPage() {
 
       {/* ログインへの導線 */}
       <p className="text-center mt-6 text-sm text-muted-foreground font-noto-sans-jp">
-        すでにアカウントをお持ちの方は{" "}
-        <IntentPrefetchLink href={loginHref} className="text-primary hover:underline">
-          ログイン
-        </IntentPrefetchLink>
+        {planIntent ? (
+          // 折り返すときは「（以前からの…）は ログイン」をまとめて次の行へ送る
+          <>
+            すでにアカウントをお持ちの方
+            <span className="inline-block">
+              （以前からのBONO会員も）は{" "}
+              <IntentPrefetchLink href={loginHref} className="text-primary hover:underline">
+                ログイン
+              </IntentPrefetchLink>
+            </span>
+          </>
+        ) : (
+          <>
+            すでにアカウントをお持ちの方は{" "}
+            <IntentPrefetchLink href={loginHref} className="text-primary hover:underline">
+              ログイン
+            </IntentPrefetchLink>
+          </>
+        )}
       </p>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Circle } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MIN_LENGTH_LABEL,
@@ -20,11 +20,12 @@ function Row({ ok, label }: { ok: boolean; label: string }) {
         ok ? "text-text-success" : "text-muted-foreground"
       }`}
     >
-      {ok ? (
-        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" strokeWidth={3} />
-      ) : (
-        <Circle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      )}
+      {/* 満たす前もチェックの形（グレー）で出し、満たしたら緑に変わる（オーナー指定 2026-12-02） */}
+      <CircleCheck
+        className="h-3.5 w-3.5 shrink-0"
+        aria-hidden="true"
+        strokeWidth={ok ? 2.5 : 2}
+      />
       <span>{label}</span>
       <span className="sr-only">{ok ? "（OK）" : "（まだです）"}</span>
     </li>
@@ -32,7 +33,7 @@ function Row({ ok, label }: { ok: boolean; label: string }) {
 }
 
 /**
- * パスワード欄の下に出す条件の一覧。満たしたら緑のチェックに変わる（#321）。
+ * パスワード欄の下に出す条件の一覧。満たす前はグレー、満たしたら緑のチェックになる（#321）。
  */
 export function PasswordRequirements({ password, confirmPassword }: Props) {
   const longEnough = isPasswordLongEnough(password);
