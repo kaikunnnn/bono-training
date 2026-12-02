@@ -12,9 +12,11 @@ export type LinkifySegment =
   | { type: "text"; value: string }
   | { type: "link"; href: string; label: string };
 
-// http:// または https:// で始まり、空白・改行以外が続く塊を大まかに拾う。
+// http:// または https:// で始まり、空白以外の半角文字（ASCII の記号・英数字）が続く塊を大まかに拾う。
+// 日本語など全角の文字の手前で止める（「https://example.com/aです」の「です」をリンクに含めない。#376）。
+// 日本語を含む URL はブラウザからコピーすると %E3… の形になるので、この形で拾える。
 // 末尾の余分な文字（句読点・括弧）は後段の trimUrlBoundary で切り落とす。
-const URL_REGEX = /https?:\/\/[^\s]+/gi;
+const URL_REGEX = /https?:\/\/[\x21-\x7e]+/gi;
 
 // URL 末尾に付きやすく、URL の一部として扱いたくない文字。
 // 半角の記号 + 全角の句読点・閉じ括弧などを含む。

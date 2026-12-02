@@ -113,4 +113,22 @@ describe("linkifyText", () => {
     const result = linkifyText(`link: ${url}`);
     expect(links(result)).toEqual([url]);
   });
+
+  it("URL の直後に続く日本語・全角の記号はリンクに含めない（#376）", () => {
+    expect(linkifyText("詳しくは https://example.com/aです")).toEqual([
+      { type: "text", value: "詳しくは " },
+      { type: "link", href: "https://example.com/a", label: "https://example.com/a" },
+      { type: "text", value: "です" },
+    ]);
+    expect(linkifyText("https://example.com/v1-d98■")[0]).toEqual({
+      type: "link",
+      href: "https://example.com/v1-d98",
+      label: "https://example.com/v1-d98",
+    });
+  });
+
+  it("%エンコードされた日本語の URL はそのまま拾う", () => {
+    const url = "https://www.figma.com/design/pq5m/Step03---%E5%AE%9F?node-id=2-666&t=bw-1";
+    expect(linkifyText(url)).toEqual([{ type: "link", href: url, label: url }]);
+  });
 });

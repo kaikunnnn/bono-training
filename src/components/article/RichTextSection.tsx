@@ -13,10 +13,44 @@ import { PREMIUM_PREVIEW_BLOCK_COUNT } from "@/lib/seo/articleDescription";
 import { PAYWALLED_CONTENT_CLASS } from "@/lib/seo/indexablePremium";
 import { ArticleReadTracker } from "@/components/article/ArticleReadTracker";
 import type { ArticleReadTracking } from "@/lib/activity-client";
+// 質問ページと同じ「文字の中の http/https URL を見つける」純粋関数（#376）
+import { linkifyText } from "@/lib/questions/linkify";
 
 /** Slack ワークスペースへの招待リンク（join.slack.com）か */
 function isSlackInviteUrl(href: string): boolean {
   return href.startsWith("https://join.slack.com/");
+}
+
+const LINK_CLASS =
+  "text-text-link underline hover:text-text-link-hover transition-colors [overflow-wrap:anywhere]";
+
+/**
+ * 本文の段落・引用・箇条書きで、リンクの印（link マーク）なしに文字で書かれた URL を
+ * 表示のときにリンクにする（#376。Sanity の記事を1本ずつ書き換えずに済ませるため）。
+ * 太字やリンクの印が付いた所は React 要素として渡ってくるので触らない（文字の所だけ変換）。
+ */
+function linkifyChildren(children: React.ReactNode): React.ReactNode {
+  if (typeof children === "string") return linkifyString(children);
+  if (Array.isArray(children)) {
+    return children.map((child, i) =>
+      typeof child === "string" ? <React.Fragment key={`lk-${i}`}>{linkifyString(child)}</React.Fragment> : child
+    );
+  }
+  return children;
+}
+
+function linkifyString(text: string): React.ReactNode {
+  const segments = linkifyText(text);
+  if (segments.length === 1 && segments[0].type === "text") return segments[0].value;
+  return segments.map((seg, i) =>
+    seg.type === "link" ? (
+      <a key={i} href={seg.href} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
+        {seg.label}
+      </a>
+    ) : (
+      <React.Fragment key={i}>{seg.value}</React.Fragment>
+    )
+  );
 }
 
 interface RichTextSectionProps {
@@ -182,19 +216,19 @@ const RichTextSection = ({
       // Blockquote (引用): 18px(desktop) / 16px(mobile), lh:200%, letter-spacing:3%
       blockquote: ({ children }) => (
         <blockquote
-          className={`!border-l-4 !border-border-default !bg-muted-custom !py-4 !px-6 !my-6 !text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp ${textContainerClassName}`}
+          className={`!border-l-4 !border-border-default !bg-muted-custom !py-4 !px-6 !my-6 !text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp [overflow-wrap:anywhere] ${textContainerClassName}`}
           style={{ letterSpacing: "0.03em" }}
         >
-          {children}
+          {linkifyChildren(children)}
         </blockquote>
       ),
       // 通常の段落: 18px(desktop) / 16px(mobile), lh:200%, letter-spacing:3%
       normal: ({ children }) => (
         <p
-          className={`!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !mb-6 !font-noto-sans-jp ${textContainerClassName}`}
+          className={`!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !mb-6 !font-noto-sans-jp [overflow-wrap:anywhere] ${textContainerClassName}`}
           style={{ letterSpacing: "0.03em" }}
         >
-          {children}
+          {linkifyChildren(children)}
         </p>
       ),
     },
@@ -222,18 +256,18 @@ const RichTextSection = ({
       // リストアイテム: 18px(desktop) / 16px(mobile), lh:200%, letter-spacing:3%
       bullet: ({ children }) => (
         <li
-          className="!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp"
+          className="!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp [overflow-wrap:anywhere]"
           style={{ letterSpacing: "0.03em" }}
         >
-          {children}
+          {linkifyChildren(children)}
         </li>
       ),
       number: ({ children }) => (
         <li
-          className="!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp"
+          className="!text-[16px] md:!text-[18px] !leading-[200%] !text-text-primary !font-noto-sans-jp [overflow-wrap:anywhere]"
           style={{ letterSpacing: "0.03em" }}
         >
-          {children}
+          {linkifyChildren(children)}
         </li>
       ),
     },
@@ -280,7 +314,7 @@ const RichTextSection = ({
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-text-link underline hover:text-text-link-hover transition-colors [overflow-wrap:anywhere]"
+            className={LINK_CLASS}
           >
             {children}
           </a>
