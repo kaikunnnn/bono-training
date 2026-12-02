@@ -89,6 +89,8 @@ describe("報告の中身（毎朝の実行）", () => {
     expect(result.outcome).toBe("counted");
     expect(alerts).toHaveLength(1);
     expect(alerts[0].title).toContain("今日は誰にも送っていません（数えるだけの設定）");
+    // 毎日の定例の報告なので、DM が無くても運用チャンネルには出さない印が付く
+    expect(alerts[0].routine).toBe(true);
     expect(alerts[0].people).toEqual([
       { heading: "送るとしたら", lines: ["山田テスト"] },
       { heading: "送らない", lines: ["佐藤テスト ── もう学び始めている"] },
@@ -121,6 +123,8 @@ describe("報告の中身（毎朝の実行）", () => {
     expect(queued?.people?.[0]).toEqual({ heading: "送る", lines: ["山田テスト"] });
     const sent = alerts.find((a) => a.title.startsWith("送信の結果"));
     expect(sent?.people?.[0]).toEqual({ heading: "送った", lines: [`山田テスト ── ${ONBOARDING_DAY2_COPY.label}`] });
+    expect(queued?.routine).toBe(true);
+    expect(sent?.routine).toBe(true);
   });
 
   it("カイクンの DM が未設定なら名前を引かない（people を付けない）", async () => {
@@ -227,6 +231,16 @@ describe("送り先", () => {
     await notifyMailOps(alert);
     expect(calls).toHaveLength(1);
     expect(calls[0].text).not.toContain("山田テスト");
+  });
+
+  it("定例の報告は、DM が未設定でも運用チャンネル（お問い合わせ）に出さない。問題の知らせは出す", async () => {
+    vi.stubEnv("SLACK_OWNER_DM_WEBHOOK_URL", "");
+    vi.stubEnv("SLACK_OPS_WEBHOOK_URL", "https://hooks.example.invalid/ops");
+    const calls = stubFetch(() => true);
+    await notifyMailOps({ ...alert, routine: true });
+    expect(calls).toHaveLength(0);
+    await notifyMailOps({ title: "送信の結果（確認が必要なものがあります）", counts: { failed: 1 } });
+    expect(calls.map((c) => c.url)).toEqual(["https://hooks.example.invalid/ops"]);
   });
 
   it("知らないキー（理由コードなど）は「件」で出す", () => {

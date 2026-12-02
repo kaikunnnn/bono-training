@@ -8,6 +8,7 @@ import { reasonLabel } from "./member-labels";
  *   1. SLACK_OWNER_DM_WEBHOOK_URL（カイクンの DM。毎朝の健康チェックと同じ置き場）… 名前つき（people）で出す
  *   2. 1 が未設定・送れなかったとき SLACK_OPS_WEBHOOK_URL … 名前（people）を落として、件数だけ出す
  *      （止めた・失敗の知らせを消さないため。名前は DM 以外に出さない）
+ *      ただし定例の報告（routine）はここに出さない（DM だけ）
  * ★メンバー向けの SLACK_WEBHOOK_URL には絶対にフォールバックしない（質問chへの誤爆防止）。
  * ★ログ（console）には名前・アドレスを出さない（件数だけ）。
  * ★呼び出し側（Resend の webhook など）が try で囲んでいないので、この関数は例外を投げない。
@@ -29,6 +30,11 @@ export interface MailOpsAlert {
   note?: string;
   /** 誰に送った・送らなかったか（名前入り）。カイクンの DM にだけ出す */
   people?: MailOpsPeople[];
+  /**
+   * 毎日の定例の報告（数えた・送る準備をした・問題なく送れた）。カイクンの DM にだけ出し、
+   * DM が未設定・送れなかったときも運用チャンネルには出さない（毎朝届いてうるさいため。2026-12-03 オーナー）
+   */
+  routine?: boolean;
 }
 
 export type NotifyMailOps = (alert: MailOpsAlert) => Promise<void>;
@@ -123,6 +129,10 @@ export const notifyMailOps: NotifyMailOps = async (alert) => {
     if (ownerDm && Date.now() - ownerDmFailedAt >= OWNER_DM_COOLDOWN_MS) {
       if (await post(ownerDm, renderMailOpsText(alert, { withPeople: true }), 3_000)) return;
       ownerDmFailedAt = Date.now();
+    }
+    if (alert.routine) {
+      console.warn("[member-mail] routine report not delivered to owner DM; skipping channel", alert.counts);
+      return;
     }
 
     const ops = process.env.SLACK_OPS_WEBHOOK_URL;

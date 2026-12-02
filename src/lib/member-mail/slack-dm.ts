@@ -523,6 +523,7 @@ async function summarize(ctx: SlackDmContext, result: SlackDmBatchResult): Promi
   const problems = keys.some(isProblemKey);
   await ctx.notifyOps({
     title: problems ? "Slack の DM の結果（確認が必要なものがあります）" : "Slack の DM の結果",
+    routine: !problems,
     counts: result.counts,
     note: problems
       ? "メールの送信には影響していません。member_mail_slack_dms を確認してください（needs_review は自動では送り直しません。left_for_next_run は同じ日の次の実行で送ります。expired_previous_day は前の日に送れずに終わった数です）。"
