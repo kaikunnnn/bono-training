@@ -33,6 +33,7 @@ import { FeatureRow } from "@/components/pricing/FeatureRow";
 import { PeriodToggle } from "@/components/pricing/PeriodToggle";
 import { PriceBlock } from "@/components/pricing/PriceBlock";
 import { PlanCtaButton } from "@/components/pricing/PlanCtaButton";
+import { IntentPrefetchLink } from "@/components/common/IntentPrefetchLink";
 
 interface PlanCardsProps {
   duration: PlanDuration;
@@ -172,6 +173,21 @@ export function PlanCards({
                     cancelAtPeriodEnd={cancelAtPeriodEnd}
                   />
                 </div>
+
+                {/* 5. 解約の答え（未課金の人だけ）。申し込む前の「やめられるか」の不安に先に答える
+                    （12月タスク3-2・案A-1）。文言は FAQ「解約したら更新日まで利用できますか？」に合わせる。
+                    上の余白は下（このブロックの pb-8）とそろえて mt-8（オーナー指定 2026-12-02）。 */}
+                {!isSubscribed && (
+                  <p className="mt-8 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                    <span>いつでも解約OK・次の更新日まで使えます</span>
+                    <IntentPrefetchLink
+                      href="/how-to/faq"
+                      className="text-text-link underline underline-offset-4 hover:text-text-link-hover"
+                    >
+                      支払いの質問
+                    </IntentPrefetchLink>
+                  </p>
+                )}
               </div>
 
               {/* 下部（解放機能） */}
