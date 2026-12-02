@@ -24,12 +24,11 @@ import SignupPage from "@/app/(auth)/signup/page";
 
 const events = () => trackEvent.mock.calls.map(([name, p]) => `${name}${p?.reason ? `:${p.reason}` : ""}`);
 
-function fill(email: string, pw: string, confirm: string) {
+function fill(email: string, pw: string) {
   fireEvent.change(screen.getByLabelText("メールアドレス"), { target: { value: email } });
   fireEvent.change(screen.getByLabelText("パスワード"), { target: { value: pw } });
-  fireEvent.change(screen.getByLabelText("パスワード（確認）"), { target: { value: confirm } });
 }
-const button = () => screen.getByRole("button", { name: /アカウントを作成/ });
+const button = () => screen.getByRole("button", { name: /アカウントを作成|支払いへ進む/ });
 const form = () => button().closest("form") as HTMLFormElement;
 
 describe("登録画面の GA4 計測（#320）", () => {
@@ -59,25 +58,29 @@ describe("登録画面の GA4 計測（#320）", () => {
     expect(events()).toEqual(["signup_error:invalid_email", "signup_error:invalid_password"]);
   });
 
-  it("文字数不足・不一致は送信前に止まり、理由つきで数える", () => {
+  it("文字数不足は送信前に止まり、理由つきで数える", () => {
     render(<SignupPage />);
-    fill("a@example.com", "short", "short");
+    fill("a@example.com", "short");
     fireEvent.submit(form());
-    fill("a@example.com", "abcdefghijkl1", "abcdefghijkl2");
-    fireEvent.submit(form());
-    expect(events()).toEqual([
-      "signup_submit",
-      "signup_error:password_too_short",
-      "signup_submit",
-      "signup_error:password_mismatch",
-    ]);
+    expect(events()).toEqual(["signup_submit", "signup_error:password_too_short"]);
     expect(signUp).not.toHaveBeenCalled();
+  });
+
+  it("確認欄は無く、サーバーには同じパスワードを確認用として送る", async () => {
+    signUp.mockResolvedValue(undefined);
+    render(<SignupPage />);
+    expect(screen.queryByLabelText("パスワード（確認）")).toBeNull();
+    fill("a@example.com", "abcdefghijkl1");
+    fireEvent.submit(form());
+    await waitFor(() => expect(signUp).toHaveBeenCalled());
+    const fd = signUp.mock.calls[0][0] as FormData;
+    expect(fd.get("confirmPassword")).toBe("abcdefghijkl1");
   });
 
   it("サーバーがエラーを返したら server", async () => {
     signUp.mockResolvedValue({ error: "このメールアドレスは登録済みです" });
     render(<SignupPage />);
-    fill("a@example.com", "abcdefghijkl1", "abcdefghijkl1");
+    fill("a@example.com", "abcdefghijkl1");
     fireEvent.submit(form());
     await waitFor(() => expect(events()).toEqual(["signup_submit", "signup_error:server"]));
   });
@@ -86,7 +89,7 @@ describe("登録画面の GA4 計測（#320）", () => {
     signUp.mockRejectedValue(new TypeError("Failed to fetch"));
     Object.assign(navigator, { sendBeacon: vi.fn(() => true) });
     render(<SignupPage />);
-    fill("a@example.com", "abcdefghijkl1", "abcdefghijkl1");
+    fill("a@example.com", "abcdefghijkl1");
     fireEvent.submit(form());
     await waitFor(() => expect(events()).toEqual(["signup_submit", "signup_error:request_failed"]));
   });
@@ -94,7 +97,7 @@ describe("登録画面の GA4 計測（#320）", () => {
   it("メールアドレスは GA4 に送らない", async () => {
     signUp.mockResolvedValue({ error: "x" });
     render(<SignupPage />);
-    fill("secret@example.com", "abcdefghijkl1", "abcdefghijkl1");
+    fill("secret@example.com", "abcdefghijkl1");
     const f = form();
     fireEvent.click(button());
     fireEvent.submit(f);
