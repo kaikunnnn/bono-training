@@ -508,19 +508,94 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     expect(write.error).not.toBeNull();
   });
 
-  it("更新前の声かけの読み出し（候補・契約の行）と、週の上限で renewal の行を数えないこと", async () => {
-    // 候補: 課金中・3ヶ月・更新日が範囲の中（PostgREST の絞り込みが通ること）
-    const from = new Date(Date.now() - 365 * 86400000);
-    const to = new Date(Date.now() + 365 * 86400000);
-    const candidates = await store.listRenewalCandidates(from, to);
-    expect(candidates.every((m) => m.duration === 3 && m.currentPeriodEnd !== null)).toBe(true);
-    // 契約の行（user_id で読む）
-    const contracts = await store.listUserContracts(userIds);
-    expect(contracts.every((c) => userIds.includes(c.userId))).toBe(true);
-    // 週の上限: kind=renewal の行は数えない（not.in の書き方が通ること）
-    const mailed = await store.listUsersMailedSince(new Date(0), ["notice", "comeback"], randomUUID());
-    expect(mailed instanceof Set).toBe(true);
-    expect(typeof (await store.hasMailedSince(userIds[0], new Date(0), ["notice", "comeback"], randomUUID()))).toBe("boolean");
-    expect(typeof (await store.hasSignedIn(userIds[0]))).toBe("boolean");
+  it("課金中の会員の問い合わせで cancel_at・current_period_end が返る。更新前の声かけの候補・契約の行・ログインの有無", async () => {
+    const periodEnd = "2027-01-05T01:00:00.000Z";
+    const cancelAt = "2027-01-05T01:00:00.000Z";
+    const up = await admin
+      .from("user_subscriptions")
+      .update({ duration: 3, current_period_end: periodEnd, cancel_at: cancelAt })
+      .eq("user_id", userIds[0])
+      .eq("environment", "live");
+    expect(up.error).toBeNull();
+    const sub = await admin.from("subscriptions").insert({
+      user_id: userIds[0],
+      stripe_subscription_id: `sub_localdb_${RUN}_0`,
+      start_timestamp: "2026-10-05T01:00:00Z",
+      end_timestamp: periodEnd,
+      environment: "live",
+    });
+    expect(sub.error).toBeNull();
+    try {
+      const m = await store.getPaidMember(userIds[0]);
+      expect(m).toMatchObject({ duration: 3, currentPeriodEnd: new Date(periodEnd), cancelAt: new Date(cancelAt) });
+      const all = await store.listPaidMembers();
+      expect(all.find((x) => x.userId === userIds[0])).toMatchObject({ currentPeriodEnd: new Date(periodEnd), cancelAt: new Date(cancelAt) });
+      // 候補: 3ヶ月・更新日が [from, to) の人だけ（1ヶ月の会員2は入らない・範囲の外なら入らない）
+      const inWindow = await store.listRenewalCandidates(new Date("2027-01-03T00:00:00Z"), new Date("2027-01-06T00:00:00Z"));
+      expect(inWindow.map((x) => x.userId).filter((id) => userIds.includes(id))).toEqual([userIds[0]]);
+      const outside = await store.listRenewalCandidates(new Date("2027-01-05T01:00:01Z"), new Date("2027-01-06T00:00:00Z"));
+      expect(outside.map((x) => x.userId)).not.toContain(userIds[0]);
+      // 契約の行（user_id で読む）
+      expect(await store.listUserContracts(userIds)).toContainEqual({
+        userId: userIds[0],
+        stripeSubscriptionId: `sub_localdb_${RUN}_0`,
+        start: new Date("2026-10-05T01:00:00Z"),
+        end: new Date(periodEnd),
+      });
+      // 管理の API で作っただけのアカウントは、一度もログインしていない
+      expect(await store.hasSignedIn(userIds[0])).toBe(false);
+      expect(await store.hasSignedIn(randomUUID())).toBe(false);
+    } finally {
+      await admin.from("subscriptions").delete().eq("stripe_subscription_id", `sub_localdb_${RUN}_0`);
+      await admin
+        .from("user_subscriptions")
+        .update({ duration: 1, current_period_end: null, cancel_at: null })
+        .eq("user_id", userIds[0])
+        .eq("environment", "live");
+    }
+  });
+
+  it("週1通の上限: kind=renewal の送信記録は数えず、kind=comeback は数える（listUsersMailedSince・hasMailedSince）", async () => {
+    const mk = async (kind: string) => {
+      const { data, error } = await admin
+        .from("member_mail_campaigns")
+        .insert({ kind, label: `localdb-${kind}-${RUN}`, subject: "件名", body: "本文" })
+        .select("id")
+        .single();
+      if (error) throw error;
+      return data.id as string;
+    };
+    const renewalCampaign = await mk("renewal");
+    const comebackCampaign = await mk("comeback");
+    const sendingAt = new Date(Date.now() - 60_000).toISOString();
+    const row = (campaignId: string, userId: string, kind: string) => ({
+      campaign_id: campaignId,
+      user_id: userId,
+      kind,
+      category: "comeback",
+      audience: "all",
+      content_version: 1,
+      status: "sent",
+      sending_at: sendingAt,
+      sent_at: sendingAt,
+    });
+    try {
+      const ins = await admin
+        .from("member_mail_deliveries")
+        .insert([row(renewalCampaign, userIds[0], "renewal"), row(comebackCampaign, userIds[1], "comeback")]);
+      expect(ins.error).toBeNull();
+      const since = new Date(Date.now() - 10 * 60_000);
+      const other = randomUUID();
+      const mailed = await store.listUsersMailedSince(since, ["notice", "comeback"], other);
+      expect(mailed.has(userIds[0])).toBe(false);
+      expect(mailed.has(userIds[1])).toBe(true);
+      expect(await store.hasMailedSince(userIds[0], since, ["notice", "comeback"], other)).toBe(false);
+      expect(await store.hasMailedSince(userIds[1], since, ["notice", "comeback"], other)).toBe(true);
+      // 1日の通数には renewal も数える（変えていない）
+      expect(await store.countSentSince(since)).toBeGreaterThanOrEqual(2);
+    } finally {
+      await admin.from("member_mail_deliveries").delete().in("campaign_id", [renewalCampaign, comebackCampaign]);
+      await admin.from("member_mail_campaigns").delete().in("id", [renewalCampaign, comebackCampaign]);
+    }
   });
 });

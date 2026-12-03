@@ -3,13 +3,19 @@
  * オーナーが `!` で実行する（週1回。毎週月曜の数字チェックと同じタイミング）。
  *
  *   npx tsx scripts/member-mail/sync-manual-holds.ts            … dry-run（既定。読むだけ。件数だけ出す）
- *   npx tsx scripts/member-mail/sync-manual-holds.ts --apply    … 書き込む（一致しなかった件数が0のときだけ）
+ *   npx tsx scripts/member-mail/sync-manual-holds.ts --apply    … 書き込む（止める条件に当たらないときだけ）
+ *     --skip-unmatched     … Stripe・会員と結びつかない行（一致しない・メールが読めない）を飛ばして残りを書く（飛ばした件数だけ出す）
+ *     --allow-mass-delete  … 消す行が今の行の半分を超える・一覧が空でも書く
  *   オプション: --keys-file <path>      （既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）
  *               --contacted-file <path> （既定 ~/Library/Application Support/BONOAnalytics/contacted.json）
  *
  * - 鍵のファイルから読む鍵: SUPABASE_URL・SUPABASE_SERVICE_ROLE_KEY・STRIPE_API_KEY（Stripe の読み取り専用の鍵。分析側と同じ名前）
  * - user_id の引き方は分析側と同じ道: 一覧のメール ＝ Stripe 顧客のメール → Stripe 顧客 → stripe_customers（live）の user_id
- * - 一致しなかった件数・読めない日付やメール・読めなかった Stripe 顧客が1件でもあれば --apply でも書かない
+ * - 止める条件（manual-holds-sync.ts の applyBlockReason）:
+ *     日付がおかしい行（実在しない・今日（日本時間）より後）がある → どの行も書かない（飛ばせない）
+ *     一時的に読めなかった Stripe 顧客がある → 書かない
+ *     一致しなかった行・メールが読めない行がある → 書かない（--skip-unmatched なら飛ばして書く）
+ *     消す行が今の行の半分を超える・一覧が空で表に行がある → 書かない（--allow-mass-delete なら書く）
  * - 書くとき: 一致した人を入れる／直す、一覧から消えた人を消す、最後に同期した時刻（member_mail_settings.manual_holds_synced_at）を入れる
  * - 日付が空の人は、表にもう行があればその日のまま、無ければ今日（日本時間）を連絡日にする
  * ★メール・名前・user_id・顧客ID は表示しない（件数だけ）。エラーも状態コードだけを出す（文言にメールが入りうるため）
@@ -23,8 +29,10 @@ import { jstDateString } from "../../src/lib/member-mail/dates";
 import {
   applyBlockReason,
   classifyStripeCustomer,
+  isMassDelete,
   parseContacted,
   planManualHoldsSync,
+  skippedCount,
   type ParsedContacted,
   type SyncCounts,
 } from "../../src/lib/member-mail/manual-holds-sync";
@@ -156,13 +164,13 @@ function printCounts(counts: SyncCounts, stripeFailures: number, stripeGone: num
       `一致した: ${counts.matched}`,
       `一致しなかった: ${counts.unmatched}`,
       `日付が空: ${counts.blankDates}`,
-      `日付が読めない: ${counts.invalidDates}`,
+      `日付がおかしい（実在しない・今日より後など。あれば書き込まない）: ${counts.invalidDates}`,
       `メールが読めない行: ${counts.invalidEmails}`,
       `Stripe の顧客を読めなかった（一時的。あれば書き込まない）: ${stripeFailures}`,
       `Stripe の顧客が削除済み・見つからない（書き込みは止めない）: ${stripeGone}`,
       `表に入れる: ${counts.toInsert}`,
       `表の日付を直す: ${counts.toUpdate}`,
-      `表から消す: ${counts.toDelete}`,
+      `表から消す: ${counts.toDelete}（今の行: ${counts.existing}${isMassDelete(counts) ? "。半分を超える／一覧が空" : ""}）`,
       `変わらない: ${counts.unchanged}`,
     ].join("\n"),
   );
@@ -170,6 +178,8 @@ function printCounts(counts: SyncCounts, stripeFailures: number, stripeGone: num
 
 async function main() {
   const apply = argv.includes("--apply");
+  const skipUnmatched = argv.includes("--skip-unmatched");
+  const allowMassDelete = argv.includes("--allow-mass-delete");
   const keysFile = argValue("--keys-file") ?? DEFAULT_KEYS_FILE;
   const contactedFile = argValue("--contacted-file") ?? DEFAULT_CONTACTED_FILE;
   if (!existsSync(keysFile)) stop("鍵のファイルがありません");
@@ -181,9 +191,10 @@ async function main() {
   const local = isLocalUrl(url);
   if (!local && !url.includes(PRODUCTION_PROJECT_REF)) stop("SUPABASE_URL がローカルでも本番のプロジェクトでもありません。何もせずに止めます");
 
+  const today = jstDateString(new Date());
   let contacted: ParsedContacted;
   try {
-    contacted = parseContacted(JSON.parse(readFileSync(contactedFile, "utf8")));
+    contacted = parseContacted(JSON.parse(readFileSync(contactedFile, "utf8")), today);
   } catch {
     stop("連絡済みの一覧を読めませんでした（JSON の形を確かめてください）");
   }
@@ -196,17 +207,18 @@ async function main() {
     keys.STRIPE_API_KEY!,
     customerUsers.map((c) => c.customerId),
   );
-  const today = jstDateString(new Date());
   const plan = planManualHoldsSync({ contacted, customerEmails: emails, customerUsers, existing, today });
 
   console.log(`向け先: ${local ? "ローカル" : "本番"}／${apply ? "書き込む（--apply）" : "dry-run（書き込まない）"}`);
   printCounts(plan.counts, failures, gone);
+  const block = applyBlockReason(plan.counts, failures, { skipUnmatched, allowMassDelete });
   if (!apply) {
+    if (block) console.log(`このままだと --apply でも止まります: ${block}`);
     console.log("dry-run なので書き込んでいません。内容がよければ --apply を付けて実行してください");
     return;
   }
-  const block = applyBlockReason(plan.counts, failures);
-  if (block) stop(`${block}。書き込まずに止めます（一覧のメールを確かめてから、もう一度 dry-run してください）`);
+  if (block) stop(`${block}。書き込まずに止めます（一覧を確かめてから、もう一度 dry-run してください）`);
+  if (skipUnmatched && skippedCount(plan.counts) > 0) console.log(`結びつかない行を飛ばしました: ${skippedCount(plan.counts)} 件`);
 
   const rows = [...plan.upserts].map(([user_id, contacted_on]) => ({ user_id, contacted_on }));
   for (let i = 0; i < rows.length; i += CHUNK) {

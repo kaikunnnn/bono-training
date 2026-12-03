@@ -24,14 +24,27 @@ export function emailKey(value: unknown): string | null {
 export interface ParsedContacted {
   /** メール（照合用）→ 連絡日（YYYY-MM-DD。空なら ""） */
   entries: Map<string, string>;
-  /** 日付が YYYY-MM-DD でも空でもない行の数（あれば書き込まない） */
+  /** 日付がおかしい行の数（YYYY-MM-DD でない・実在しない日・今日（日本時間）より後）。あれば書き込まない */
   invalidDates: number;
   /** メールが読めなかった行の数 */
   invalidEmails: number;
 }
 
-/** contacted.json の中身（JSON.parse 済み）を読む。形が違えば例外（中身を含めない文言） */
-export function parseContacted(data: unknown): ParsedContacted {
+/** 実在する日付（YYYY-MM-DD）で、today（日本時間の YYYY-MM-DD）以前か */
+export function isValidContactDay(day: string, today: string): boolean {
+  if (!YMD_RE.test(day)) return false;
+  const [y, m, d] = day.split("-").map(Number);
+  const at = new Date(Date.UTC(y, m - 1, d));
+  if (at.getUTCFullYear() !== y || at.getUTCMonth() !== m - 1 || at.getUTCDate() !== d) return false;
+  return day <= today;
+}
+
+/**
+ * contacted.json の中身（JSON.parse 済み）を読む。形が違えば例外（中身を含めない文言）。
+ * today（日本時間の YYYY-MM-DD）より後の日付・実在しない日付は「おかしい日付」に数える
+ */
+export function parseContacted(data: unknown, today: string): ParsedContacted {
+  if (!YMD_RE.test(today)) throw new Error("invalid_today");
   const items = data && typeof data === "object" ? (data as { contacted?: unknown }).contacted : undefined;
   if (!Array.isArray(items)) throw new Error("contacted_file_shape");
   const entries = new Map<string, string>();
@@ -45,7 +58,7 @@ export function parseContacted(data: unknown): ParsedContacted {
     }
     const raw = (item as { date?: unknown }).date;
     let day = typeof raw === "string" ? raw.trim() : "";
-    if (day !== "" && !YMD_RE.test(day)) {
+    if (day !== "" && !isValidContactDay(day, today)) {
       invalidDates += 1;
       day = "";
     }
@@ -68,6 +81,8 @@ export interface SyncInput {
 }
 
 export interface SyncCounts {
+  /** 今の表の行数 */
+  existing: number;
   listed: number;
   matched: number;
   unmatched: number;
@@ -131,6 +146,7 @@ export function planManualHoldsSync(input: SyncInput): SyncPlan {
     upserts,
     deletes,
     counts: {
+      existing: existing.size,
       listed: contacted.entries.size,
       matched,
       unmatched,
@@ -167,15 +183,42 @@ export function classifyStripeCustomer(status: number, body: unknown): StripeCus
   return { kind: "ok", email: emailKey(b.email) };
 }
 
+export interface ApplyOptions {
+  /** 消す行が今の行の半分を超えても（一覧が空でも）書く（--allow-mass-delete） */
+  allowMassDelete?: boolean;
+  /** Stripe・会員と結びつかない行（一致しない・メールが読めない）を飛ばして残りを書く（--skip-unmatched） */
+  skipUnmatched?: boolean;
+}
+
+/** 消しすぎか: 今の行があって、一覧が空、または消す行が今の行の半分を超える */
+export function isMassDelete(counts: SyncCounts): boolean {
+  if (counts.existing === 0) return false;
+  return counts.listed === 0 || counts.toDelete * 2 > counts.existing;
+}
+
 /**
  * 書き込んでよいか。だめなら理由（件数だけの文言）。
- * 一致しなかった件数が0でなければ書かない（計画 v3 の決まり）。日付・メールが読めない行・
- * 一時的に読めなかった Stripe 顧客（classifyStripeCustomer の failed）があっても書かない。削除済みの顧客（gone）は数えない
+ * - 日付がおかしい行（invalidDates）があれば、どの行も書かない（飛ばせない）
+ * - 一時的に読めなかった Stripe 顧客（classifyStripeCustomer の failed）があれば書かない。削除済みの顧客（gone）は数えない
+ * - 一致しなかった行・メールが読めない行があれば書かない。--skip-unmatched ならその行を飛ばして書く
+ * - 消しすぎ（isMassDelete）は --allow-mass-delete が無ければ書かない
  */
-export function applyBlockReason(counts: SyncCounts, stripeFailures: number): string | null {
-  if (counts.unmatched > 0) return `一致しなかった人が ${counts.unmatched} 件あります`;
-  if (counts.invalidDates > 0) return `日付が YYYY-MM-DD でない行が ${counts.invalidDates} 件あります`;
-  if (counts.invalidEmails > 0) return `メールが読めない行が ${counts.invalidEmails} 件あります`;
+export function applyBlockReason(counts: SyncCounts, stripeFailures: number, opts: ApplyOptions = {}): string | null {
+  if (counts.invalidDates > 0) {
+    return `日付がおかしい行（実在しない・今日より後・YYYY-MM-DD でない）が ${counts.invalidDates} 件あります`;
+  }
   if (stripeFailures > 0) return `Stripe の顧客を読めなかったものが ${stripeFailures} 件あります`;
+  if (!opts.skipUnmatched) {
+    if (counts.unmatched > 0) return `一致しなかった人が ${counts.unmatched} 件あります（飛ばして書くなら --skip-unmatched）`;
+    if (counts.invalidEmails > 0) return `メールが読めない行が ${counts.invalidEmails} 件あります（飛ばして書くなら --skip-unmatched）`;
+  }
+  if (!opts.allowMassDelete && isMassDelete(counts)) {
+    return `今の ${counts.existing} 行のうち ${counts.toDelete} 行を消すことになります（消してよければ --allow-mass-delete）`;
+  }
   return null;
+}
+
+/** --skip-unmatched で飛ばす行の数（一致しない＋メールが読めない） */
+export function skippedCount(counts: SyncCounts): number {
+  return counts.unmatched + counts.invalidEmails;
 }
