@@ -15,6 +15,12 @@ import {
   mergeAttributionMetadata,
   resolveAttributionPatch,
 } from "../_shared/purchase-attribution.ts";
+import { maskEmail } from "../_shared/log-redact.ts";
+import {
+  ensureSubscriptionRow,
+  invoicePaidActivationPatch,
+  withCanceledAtCleared,
+} from "../_shared/subscription-rows.ts";
 import {
   decideSubscriptionEventApply,
   isFeeMigrationSubscription,
@@ -335,15 +341,17 @@ async function findUserByStripeInfo(
   // 2. フォールバック: subscriptions テーブルで検索
   if (options.stripeSubscriptionId) {
     console.warn("⚠️ [LIVE環境] stripe_customersでユーザーが見つかりません。subscriptionsテーブルで再検索します");
+    // #381: 同じ契約の行が2行ある（課金完了と契約の作成の両方が足していた）と .single() が失敗するので、
+    // limit(1) で1行目を使う。2行のユーザーIDは同じ（本番57組で確認済み）
     const { data, error } = await supabase
       .from("subscriptions")
       .select("user_id")
       .eq("stripe_subscription_id", options.stripeSubscriptionId)
       .eq("environment", ENVIRONMENT)
-      .single();
+      .limit(1);
 
-    if (!error && data) {
-      return data.user_id;
+    if (!error && Array.isArray(data) && data.length > 0 && data[0]?.user_id) {
+      return data[0].user_id;
     }
   }
 
@@ -362,7 +370,7 @@ async function findUserByStripeInfo(
       const email = customer && !customer.deleted ? customer.email : null;
       if (email) {
         console.warn(
-          `⚠️ [LIVE環境] メール名寄せで再検索します: ${email} (customer ${options.stripeCustomerId})`
+          `⚠️ [LIVE環境] メール名寄せで再検索します: ${maskEmail(email)} (customer ${options.stripeCustomerId})`
         );
         const userId = await findAuthUserIdByEmail(supabase, email);
         if (userId) {
@@ -593,7 +601,8 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
 
   // 🔍 DEBUG: セッションオブジェクトの詳細をログ
   console.log("🔍 DEBUG: session.mode =", session.mode);
-  console.log("🔍 DEBUG: session.metadata =", JSON.stringify(session.metadata, null, 2));
+  // #381: メモ（metadata）を丸ごとは出さない。調べものに要るのはユーザーIDだけ
+  console.log("🔍 DEBUG: session.metadata.user_id =", session.metadata?.user_id ?? "(なし)");
   console.log("🔍 DEBUG: session.subscription =", session.subscription);
   console.log("🔍 DEBUG: session.customer =", session.customer);
   console.log("🔍 DEBUG: session.id =", session.id);
@@ -631,7 +640,7 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
       const receiptName = receiptNameField?.text?.value?.trim();
       if (receiptName) {
         await stripe.customers.update(customerId, { name: receiptName });
-        console.log(`📇 [LIVE環境] 領収書宛名を顧客名に反映: ${receiptName}`);
+        console.log(`📇 [LIVE環境] 領収書宛名を顧客名に反映 (customer ${customerId})`);
       }
     } catch (receiptNameError) {
       console.warn("⚠️ [LIVE環境] 領収書宛名の反映に失敗（続行）:", receiptNameError);
@@ -680,7 +689,7 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
         console.log(`✅ [LIVE環境] 既存ユーザーを発見: ${userId}`);
       } else {
         // ユーザーが存在しない → 新規作成
-        console.log(`🔄 [LIVE環境] ユーザーを新規作成: ${email}`);
+        console.log(`🔄 [LIVE環境] ユーザーを新規作成: ${maskEmail(email)} (customer ${customerId})`);
 
         const { data: newUser, error: createError } = await supabase.auth.admin.createUser({
           email: email,
@@ -764,6 +773,8 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
       );
       delete isActivePatch.is_active;
     }
+    // #381: 最終的に有効にする時だけ、前回の解約日時を消す（未払いで is_active を外した時は消さない）
+    const activationPatch = withCanceledAtCleared(isActivePatch);
 
     // #213 A2: 出どころ（新規契約のときだけ create-checkout が metadata に載せる）
     const sourceGroupPatch = await resolveSourceGroupPatchForUser(
@@ -788,7 +799,7 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
       .from("user_subscriptions")
       .upsert({
         user_id: userId,
-        ...isActivePatch,
+        ...activationPatch,
         ...sourceGroupPatch,
         ...attributionPatch,
         plan_type: planType,
@@ -806,19 +817,20 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
     }
 
     // サブスクリプション情報を保存（環境を含む）
-    const { error: subscriptionError } = await supabase
-      .from("subscriptions")
-      .insert({
-        user_id: userId,
-        stripe_subscription_id: subscriptionId,
-        start_timestamp: new Date(subscription.current_period_start * 1000).toISOString(),
-        end_timestamp: new Date(subscription.current_period_end * 1000).toISOString(),
-        plan_members: hasMemberAccess,
-        environment: ENVIRONMENT // 環境を記録
-      });
+    // #381: 同じ契約の行がすでにあれば足さない（契約の作成イベントも同じ行を足すため）
+    const subscriptionRow = await ensureSubscriptionRow(supabase, {
+      user_id: userId,
+      stripe_subscription_id: subscriptionId,
+      start_timestamp: new Date(subscription.current_period_start * 1000).toISOString(),
+      end_timestamp: new Date(subscription.current_period_end * 1000).toISOString(),
+      plan_members: hasMemberAccess,
+      environment: ENVIRONMENT, // 環境を記録
+    });
 
-    if (subscriptionError) {
-      console.error("🚀 [LIVE環境] サブスクリプション情報の保存エラー:", subscriptionError);
+    if (subscriptionRow.status === "insert_failed") {
+      console.error("🚀 [LIVE環境] サブスクリプション情報の保存エラー:", subscriptionRow.error);
+    } else if (subscriptionRow.status === "exists") {
+      console.log(`⏭️ [LIVE環境] subscriptions に ${subscriptionId} の行があるため追加しません`);
     } else {
       console.log(`✅ [LIVE環境] ${planType}プラン（${duration}ヶ月）のサブスクリプション情報を正常に保存しました`);
     }
@@ -830,7 +842,7 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
     // 📧 ウェルカムメール送信
     // ========================================
     if (customerEmail) {
-      console.log(`📧 [LIVE環境] ウェルカムメール送信: ${customerEmail}`);
+      console.log(`📧 [LIVE環境] ウェルカムメール送信: ${maskEmail(customerEmail)} (user ${userId}, customer ${customerId})`);
       const welcomeEmail = generateWelcomeEmail();
       // 本文で「このメールに返信して候補日を送ってください」と案内しているため、返信先をオーナーにする
       const welcomeReplyTo = Deno.env.get("WELCOME_REPLY_TO") || "takumi.kai.skywalker@gmail.com";
@@ -878,7 +890,7 @@ async function handleCheckoutCompleted(stripe: any, supabase: any, session: any)
             </div>
           `,
         });
-        console.log(`📧 [LIVE環境] owner課金通知を送信: ${ownerEmail}（${kind}）`);
+        console.log(`📧 [LIVE環境] owner課金通知を送信（${kind}）`);
       } catch (ownerNotifyError) {
         console.warn(`⚠️ [LIVE環境] owner課金通知の送信に失敗（続行）:`, ownerNotifyError);
       }
@@ -949,11 +961,13 @@ async function handleInvoicePaid(stripe: any, supabase: any, invoice: any) {
     }
 
     // データベース内のサブスクリプション情報を更新
+    // #381: 請求書ID（stripe_invoice_id）は書かない。同じ契約の行が2行あると、2行に同じ請求書IDを
+    // 書こうとして一意制約（subscriptions_stripe_invoice_id_key）で更新全体が弾かれていた。
+    // この列はどこからも読まれておらず、請求書は Stripe に残っている。
     const { error: updateError } = await supabase
       .from("subscriptions")
       .update({
         end_timestamp: new Date(subscription.current_period_end * 1000).toISOString(),
-        stripe_invoice_id: invoice.id,
         plan_members: hasMemberAccess
       })
       .eq("stripe_subscription_id", subscriptionId)
@@ -979,11 +993,21 @@ async function handleInvoicePaid(stripe: any, supabase: any, invoice: any) {
       return;
     }
 
+    // #381: 有効にするのは、取り直した契約が active / trialing の時だけ（そのとき前回の解約日時も消す）。
+    // 解約済みの契約の請求が後から払われても（支払い失敗で解約→後から支払い、再送で順番が前後など）、
+    // 解約した会員を有効に戻さない。
+    const activationPatch = invoicePaidActivationPatch(subscription.status);
+    if (!activationPatch.is_active) {
+      console.warn(
+        `⚠️ [LIVE環境] invoice.paid: 契約 ${subscriptionId} は ${subscription.status} のため会員を有効にしません`
+      );
+    }
+
     // user_subscriptionsテーブルも更新
     const { error: userSubError } = await supabase
       .from("user_subscriptions")
       .update({
-        is_active: true,
+        ...activationPatch,
         plan_type: planType,
         duration: duration,
         plan_members: hasMemberAccess,
@@ -1091,7 +1115,7 @@ async function handleSubscriptionDeleted(stripe: any, supabase: any, subscriptio
     try {
       const customer = await stripe.customers.retrieve(customerId);
       if (!customer.deleted && customer.email) {
-        console.log(`📧 [LIVE環境] 解約メール送信: ${customer.email}`);
+        console.log(`📧 [LIVE環境] 解約メール送信: ${maskEmail(customer.email)} (user ${userId}, customer ${customerId})`);
         const cancellationEmail = generateCancellationEmail();
         await sendEmailSafe({
           to: customer.email,
@@ -1159,7 +1183,7 @@ async function handleSubscriptionCreated(stripe: any, supabase: any, subscriptio
         return;
       }
 
-      console.log(`🔍 [LIVE環境] 旧サイトからの課金を検出: ${email}`);
+      console.log(`🔍 [LIVE環境] 旧サイトからの課金を検出: ${maskEmail(email)} (customer ${customerId}, subscription ${subscriptionId})`);
 
       // 3. Supabase auth.usersでメールからユーザーを検索（全ページ走査）
       const existingUserId = await findAuthUserIdByEmail(supabase, email);
@@ -1170,7 +1194,7 @@ async function handleSubscriptionCreated(stripe: any, supabase: any, subscriptio
         console.log(`✅ [LIVE環境] 既存ユーザーを発見: ${userId}`);
       } else {
         // 4. ユーザーが存在しない → 新規作成（migrated_from: "memberstack"）
-        console.log(`🔄 [LIVE環境] ユーザーを新規作成: ${email}`);
+        console.log(`🔄 [LIVE環境] ユーザーを新規作成: ${maskEmail(email)} (customer ${customerId})`);
 
         const { data: newUser, error: createError } = await supabase.auth.admin.createUser({
           email: email,
@@ -1258,7 +1282,8 @@ async function handleSubscriptionCreated(stripe: any, supabase: any, subscriptio
       .from("user_subscriptions")
       .upsert({
         user_id: userId,
-        ...isActivePatch,
+        // #381: 有効にする時だけ前回の解約日時を消す
+        ...withCanceledAtCleared(isActivePatch),
         ...sourceGroupPatch,
         ...attributionPatch,
         plan_type: planType,
@@ -1283,25 +1308,25 @@ async function handleSubscriptionCreated(stripe: any, supabase: any, subscriptio
     }
 
     // 8. subscriptionsテーブルにも登録
-    const { error: subscriptionError } = await supabase
-      .from("subscriptions")
-      .insert({
-        user_id: userId,
-        stripe_subscription_id: subscriptionId,
-        start_timestamp: new Date(subscription.current_period_start * 1000).toISOString(),
-        end_timestamp: new Date(subscription.current_period_end * 1000).toISOString(),
-        plan_members: hasMemberAccess,
-        environment: ENVIRONMENT,
-      });
+    // #381: 同じ契約の行がすでにあれば足さない（課金完了イベントも同じ行を足すため）
+    const subscriptionRow = await ensureSubscriptionRow(supabase, {
+      user_id: userId,
+      stripe_subscription_id: subscriptionId,
+      start_timestamp: new Date(subscription.current_period_start * 1000).toISOString(),
+      end_timestamp: new Date(subscription.current_period_end * 1000).toISOString(),
+      plan_members: hasMemberAccess,
+      environment: ENVIRONMENT,
+    });
 
-    if (subscriptionError) {
-      // 重複の可能性があるのでエラーログのみ
-      console.warn("⚠️ [LIVE環境] subscriptions保存エラー（重複の可能性）:", subscriptionError);
+    if (subscriptionRow.status === "insert_failed") {
+      console.warn("⚠️ [LIVE環境] subscriptions保存エラー:", subscriptionRow.error);
+    } else if (subscriptionRow.status === "exists") {
+      console.log(`⏭️ [LIVE環境] subscriptions に ${subscriptionId} の行があるため追加しません`);
     } else {
       console.log(`✅ [LIVE環境] subscriptions保存完了`);
     }
 
-    console.log(`🎉 [LIVE環境] 旧サイトからの課金同期完了: ${email} → ${planType} (${duration}ヶ月)`);
+    console.log(`🎉 [LIVE環境] 旧サイトからの課金同期完了: user ${userId} (customer ${customerId}, subscription ${subscriptionId}) → ${planType} (${duration}ヶ月)`);
 
   } catch (error) {
     console.error("❌ [LIVE環境] サブスクリプション作成処理エラー");
@@ -1441,7 +1466,8 @@ async function handleSubscriptionUpdated(stripe: any, supabase: any, subscriptio
       .update({
         plan_type: planType,
         duration: duration,
-        ...isActivePatch,
+        // #381: 有効にする時だけ前回の解約日時を消す
+        ...withCanceledAtCleared(isActivePatch),
         ...sourceGroupPatch,
         ...attributionPatch,
         stripe_subscription_id: subscriptionId,
