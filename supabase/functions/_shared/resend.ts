@@ -3,6 +3,8 @@
  * https://resend.com/docs/api-reference/emails/send-email
  */
 
+import { maskEmail, maskEmailsInText } from './log-redact.ts';
+
 const RESEND_API_URL = 'https://api.resend.com/emails';
 
 interface SendEmailParams {
@@ -35,7 +37,7 @@ export async function sendEmail(params: SendEmailParams): Promise<SendEmailResul
   const fromEmail = Deno.env.get('RESEND_FROM_EMAIL') || 'BONO <noreply@mail.bo-no.design>';
 
   try {
-    console.log(`📧 メール送信開始: ${params.to}`);
+    console.log(`📧 メール送信開始: ${maskEmail(params.to)}`);
     console.log(`   件名: ${params.subject}`);
 
     const response = await fetch(RESEND_API_URL, {
@@ -57,7 +59,10 @@ export async function sendEmail(params: SendEmailParams): Promise<SendEmailResul
     const data = await response.json();
 
     if (!response.ok) {
-      console.error('❌ メール送信エラー:', data);
+      // #381: Resend のエラー本文には宛先アドレスが入ることがあるので、種類・状態・伏せた文言だけ出す
+      console.error(
+        `❌ メール送信エラー: status=${response.status} name=${data?.name ?? '(なし)'} message=${maskEmailsInText(data?.message)}`
+      );
       return { success: false, error: data.message || 'Unknown error' };
     }
 
@@ -78,9 +83,9 @@ export async function sendEmailSafe(params: SendEmailParams): Promise<void> {
   try {
     const result = await sendEmail(params);
     if (!result.success) {
-      console.warn(`⚠️ メール送信失敗（続行）: ${result.error}`);
+      console.warn(`⚠️ メール送信失敗（続行）: ${maskEmailsInText(result.error)}`);
     }
   } catch (error) {
-    console.warn(`⚠️ メール送信例外（続行）: ${error.message}`);
+    console.warn(`⚠️ メール送信例外（続行）: ${maskEmailsInText(error.message)}`);
   }
 }
