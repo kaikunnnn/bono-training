@@ -2,7 +2,13 @@
 // 連絡済みの一覧 → member_mail_manual_holds の同期の計算（scripts/member-mail/sync-manual-holds.ts が使う純粋関数）。
 // アドレスは example.invalid、顧客ID・user_id は架空の値だけを使う。
 import { describe, it, expect } from "vitest";
-import { applyBlockReason, emailKey, parseContacted, planManualHoldsSync } from "@/lib/member-mail/manual-holds-sync";
+import {
+  applyBlockReason,
+  classifyStripeCustomer,
+  emailKey,
+  parseContacted,
+  planManualHoldsSync,
+} from "@/lib/member-mail/manual-holds-sync";
 import { uid } from "./helpers";
 
 const TODAY = "2026-12-07";
@@ -101,5 +107,19 @@ describe("同期の計画", () => {
       [uid(5), "2026-11-20"],
     ]);
     expect(plan.counts).toMatchObject({ toUpdate: 1, toInsert: 1 });
+  });
+});
+
+describe("Stripe の顧客の読み取り結果の分け方", () => {
+  it("削除済み・見つからない顧客は gone（書き込みを止めない）、一時的な失敗は failed（止める）、権限なしは止める", () => {
+    expect(classifyStripeCustomer(200, { id: "cus_x", email: " A@Example.invalid " })).toEqual({ kind: "ok", email: "a@example.invalid" });
+    expect(classifyStripeCustomer(200, { id: "cus_x", email: null })).toEqual({ kind: "ok", email: null });
+    expect(classifyStripeCustomer(200, { id: "cus_x", deleted: true })).toEqual({ kind: "gone" });
+    expect(classifyStripeCustomer(404, null)).toEqual({ kind: "gone" });
+    expect(classifyStripeCustomer(429, null)).toEqual({ kind: "failed" });
+    expect(classifyStripeCustomer(500, null)).toEqual({ kind: "failed" });
+    expect(classifyStripeCustomer(200, null)).toEqual({ kind: "failed" });
+    expect(classifyStripeCustomer(401, null)).toEqual({ kind: "no_permission" });
+    expect(classifyStripeCustomer(403, null)).toEqual({ kind: "no_permission" });
   });
 });

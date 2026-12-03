@@ -22,7 +22,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { jstDateString } from "../../src/lib/member-mail/dates";
 import {
   applyBlockReason,
-  emailKey,
+  classifyStripeCustomer,
   parseContacted,
   planManualHoldsSync,
   type ParsedContacted,
@@ -108,13 +108,17 @@ async function readExisting(client: SupabaseClient): Promise<Map<string, string>
   return out;
 }
 
-/** Stripe 顧客のメール（照合用）を読む。権限が無ければ止める。読めなかった・削除済みの顧客は failures に数える */
+/**
+ * Stripe 顧客のメール（照合用）を読む。権限が無ければ止める。
+ * 一時的に読めなかった顧客は failures（書き込みを止める）、削除済み・見つからない顧客は gone（止めない）に数える
+ */
 async function readCustomerEmails(
   apiKey: string,
   customerIds: readonly string[],
-): Promise<{ emails: Map<string, string>; failures: number }> {
+): Promise<{ emails: Map<string, string>; failures: number; gone: number }> {
   const emails = new Map<string, string>();
   let failures = 0;
+  let gone = 0;
   let noPermission = false;
   const queue = [...new Set(customerIds)];
   async function worker() {
@@ -126,21 +130,15 @@ async function readCustomerEmails(
           headers: { Authorization: `Bearer ${apiKey}` },
           signal: AbortSignal.timeout(15_000),
         });
-        if (res.status === 401 || res.status === 403) {
+        const body = res.ok ? await res.json() : null;
+        const read = classifyStripeCustomer(res.status, body);
+        if (read.kind === "no_permission") {
           noPermission = true;
           return;
         }
-        if (!res.ok) {
-          failures += 1;
-          continue;
-        }
-        const body = (await res.json()) as { deleted?: boolean; email?: unknown };
-        if (body.deleted) {
-          failures += 1;
-          continue;
-        }
-        const key = emailKey(body.email);
-        if (key) emails.set(id, key);
+        if (read.kind === "failed") failures += 1;
+        else if (read.kind === "gone") gone += 1;
+        else if (read.email) emails.set(id, read.email);
       } catch {
         failures += 1;
       }
@@ -148,10 +146,10 @@ async function readCustomerEmails(
   }
   await Promise.all(Array.from({ length: STRIPE_WORKERS }, worker));
   if (noPermission) stop("Stripe の鍵に顧客を読む権限がありません（401/403）。何もせずに止めます");
-  return { emails, failures };
+  return { emails, failures, gone };
 }
 
-function printCounts(counts: SyncCounts, stripeFailures: number) {
+function printCounts(counts: SyncCounts, stripeFailures: number, stripeGone: number) {
   console.log(
     [
       `一覧の人数: ${counts.listed}`,
@@ -160,7 +158,8 @@ function printCounts(counts: SyncCounts, stripeFailures: number) {
       `日付が空: ${counts.blankDates}`,
       `日付が読めない: ${counts.invalidDates}`,
       `メールが読めない行: ${counts.invalidEmails}`,
-      `Stripe の顧客を読めなかった: ${stripeFailures}`,
+      `Stripe の顧客を読めなかった（一時的。あれば書き込まない）: ${stripeFailures}`,
+      `Stripe の顧客が削除済み・見つからない（書き込みは止めない）: ${stripeGone}`,
       `表に入れる: ${counts.toInsert}`,
       `表の日付を直す: ${counts.toUpdate}`,
       `表から消す: ${counts.toDelete}`,
@@ -193,7 +192,7 @@ async function main() {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const [customerUsers, existing] = await Promise.all([readCustomerUsers(client), readExisting(client)]);
-  const { emails, failures } = await readCustomerEmails(
+  const { emails, failures, gone } = await readCustomerEmails(
     keys.STRIPE_API_KEY!,
     customerUsers.map((c) => c.customerId),
   );
@@ -201,7 +200,7 @@ async function main() {
   const plan = planManualHoldsSync({ contacted, customerEmails: emails, customerUsers, existing, today });
 
   console.log(`向け先: ${local ? "ローカル" : "本番"}／${apply ? "書き込む（--apply）" : "dry-run（書き込まない）"}`);
-  printCounts(plan.counts, failures);
+  printCounts(plan.counts, failures, gone);
   if (!apply) {
     console.log("dry-run なので書き込んでいません。内容がよければ --apply を付けて実行してください");
     return;

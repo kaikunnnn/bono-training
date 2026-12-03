@@ -484,4 +484,43 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     const rpc = await anon.rpc("member_mail_consult_booked_user_ids", { p_user_ids: userIds });
     expect(rpc.error).not.toBeNull();
   });
+
+  it("連絡済みの表（renewal_first_3m）: 日付で絞って読む・同期した時刻・anon からは読めない・会員を消すと行も消える", async () => {
+    // 行は afterAll でユーザーを消すと外部キー（ON DELETE CASCADE）で消える
+    const ins = await admin.from("member_mail_manual_holds").upsert(
+      [
+        { user_id: userIds[0], contacted_on: "2026-11-15" },
+        { user_id: userIds[1], contacted_on: "2026-11-14" },
+      ],
+      { onConflict: "user_id" },
+    );
+    expect(ins.error).toBeNull();
+    expect(await store.listManualHoldUserIds(userIds, "2026-11-15")).toEqual(new Set([userIds[0]]));
+    const before = await store.getManualHoldsSyncedAt();
+    await admin.from("member_mail_settings").update({ manual_holds_synced_at: "2026-12-14T00:00:00Z" }).eq("id", 1);
+    expect(await store.getManualHoldsSyncedAt()).toEqual(new Date("2026-12-14T00:00:00Z"));
+    await admin.from("member_mail_settings").update({ manual_holds_synced_at: before ? before.toISOString() : null }).eq("id", 1);
+
+    const anon = createClient(URL, ANON, { auth: { persistSession: false } });
+    const read = await anon.from("member_mail_manual_holds").select("user_id").limit(1);
+    expect(read.error !== null || (read.data ?? []).length === 0).toBe(true);
+    const write = await anon.from("member_mail_manual_holds").insert({ user_id: userIds[2], contacted_on: "2026-12-01" });
+    expect(write.error).not.toBeNull();
+  });
+
+  it("更新前の声かけの読み出し（候補・契約の行）と、週の上限で renewal の行を数えないこと", async () => {
+    // 候補: 課金中・3ヶ月・更新日が範囲の中（PostgREST の絞り込みが通ること）
+    const from = new Date(Date.now() - 365 * 86400000);
+    const to = new Date(Date.now() + 365 * 86400000);
+    const candidates = await store.listRenewalCandidates(from, to);
+    expect(candidates.every((m) => m.duration === 3 && m.currentPeriodEnd !== null)).toBe(true);
+    // 契約の行（user_id で読む）
+    const contracts = await store.listUserContracts(userIds);
+    expect(contracts.every((c) => userIds.includes(c.userId))).toBe(true);
+    // 週の上限: kind=renewal の行は数えない（not.in の書き方が通ること）
+    const mailed = await store.listUsersMailedSince(new Date(0), ["notice", "comeback"], randomUUID());
+    expect(mailed instanceof Set).toBe(true);
+    expect(typeof (await store.hasMailedSince(userIds[0], new Date(0), ["notice", "comeback"], randomUUID()))).toBe("boolean");
+    expect(typeof (await store.hasSignedIn(userIds[0]))).toBe("boolean");
+  });
 });

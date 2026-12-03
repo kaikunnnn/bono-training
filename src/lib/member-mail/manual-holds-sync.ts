@@ -146,8 +146,31 @@ export function planManualHoldsSync(input: SyncInput): SyncPlan {
 }
 
 /**
+ * Stripe の顧客1件の読み取り結果の分け方（GET /v1/customers/{id}）。
+ * - no_permission … 鍵に権限が無い（401/403）。そこで止める
+ * - gone          … 削除済み・見つからない（404 / deleted）。誰とも一致しないだけなので、書き込みは止めない
+ *                   （一致しなかった件数が0という決まりで守られる）
+ * - failed        … 一時的な失敗（429・5xx・通信の失敗など）。メールが読めないと一致を取りこぼすので、書き込みを止める
+ */
+export type StripeCustomerRead =
+  | { kind: "ok"; email: string | null }
+  | { kind: "gone" }
+  | { kind: "no_permission" }
+  | { kind: "failed" };
+
+export function classifyStripeCustomer(status: number, body: unknown): StripeCustomerRead {
+  if (status === 401 || status === 403) return { kind: "no_permission" };
+  if (status === 404) return { kind: "gone" };
+  if (status < 200 || status >= 300 || !body || typeof body !== "object") return { kind: "failed" };
+  const b = body as { deleted?: unknown; email?: unknown };
+  if (b.deleted === true) return { kind: "gone" };
+  return { kind: "ok", email: emailKey(b.email) };
+}
+
+/**
  * 書き込んでよいか。だめなら理由（件数だけの文言）。
- * 一致しなかった件数が0でなければ書かない（計画 v3 の決まり）。日付・メールが読めない行・Stripe の読めない顧客があっても書かない
+ * 一致しなかった件数が0でなければ書かない（計画 v3 の決まり）。日付・メールが読めない行・
+ * 一時的に読めなかった Stripe 顧客（classifyStripeCustomer の failed）があっても書かない。削除済みの顧客（gone）は数えない
  */
 export function applyBlockReason(counts: SyncCounts, stripeFailures: number): string | null {
   if (counts.unmatched > 0) return `一致しなかった人が ${counts.unmatched} 件あります`;
