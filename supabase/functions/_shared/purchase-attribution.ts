@@ -134,7 +134,11 @@ export function normalizeAttributionTimestamp(
   return new Date(t).toISOString();
 }
 
-/** document.referrer（URL全体）からホスト名だけ取り出す。自サイトは null */
+/**
+ * document.referrer（URL全体）からホスト名だけ取り出す。自サイトは null。
+ * Android アプリから開いたときの `android-app://<パッケージ名>/...` はパッケージ名を返す
+ * （例: YouTube アプリ → `com.google.android.youtube`。rebono #378。iPhone のアプリは参照元が空のまま）。
+ */
 export function extractReferrerHost(
   referrer: unknown,
   ownHost?: string | null
@@ -142,6 +146,7 @@ export function extractReferrerHost(
   if (typeof referrer !== "string" || !referrer) return null;
   try {
     const url = new URL(referrer);
+    if (url.protocol === "android-app:") return normalizeReferrerHost(url.hostname);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     const host = normalizeReferrerHost(url.hostname);
     if (!host) return null;
