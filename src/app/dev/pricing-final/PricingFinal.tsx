@@ -23,6 +23,11 @@ import { PlanCards } from "@/components/pricing/PlanCards";
 import { PlanDetail } from "@/components/pricing/PlanDetail";
 import { getPlanPriceView } from "@/lib/pricing/price";
 import { createCheckoutSession } from "@/lib/services/stripe";
+import {
+  CheckoutRedirectScreen,
+  type CheckoutRedirectStatus,
+} from "@/components/pricing/CheckoutRedirectScreen";
+import type { SignupPlanIntent } from "@/lib/pricing/intent";
 import { trackBeginCheckout, trackViewPlans } from "@/lib/analytics";
 import { parsePricingFrom } from "@/lib/activity-utils";
 import {
@@ -68,6 +73,65 @@ export function PricingFinal({
   const pathname = usePathname();
   // intent の多重消費防止（同一マウント中に一度だけ自動 checkout を起動する）。
   const intentConsumed = useRef(false);
+
+  // 登録直後の自動 Checkout の間は、料金ページの代わりに「お支払い画面に移動しています」を出す。
+  // 以前は決済画面が開くまでの1〜2秒、料金ページがそのまま見えて「あれ？」となっていた（2026-12-02 実機）。
+  // 初回描画の時点で判定する（useEffect を待つと一瞬料金ページが映るため）。
+  const [autoIntent] = useState<SignupPlanIntent | null>(() => {
+    if (!isLoggedIn || isSubscribed) return null;
+    const plan = searchParams.get("intent_plan");
+    const d = searchParams.get("intent_duration");
+    if ((plan === "standard" || plan === "feedback") && (d === "1" || d === "3")) {
+      return { plan, duration: Number(d) as PlanDuration };
+    }
+    return null;
+  });
+  const [redirectStatus, setRedirectStatus] = useState<CheckoutRedirectStatus | null>(
+    autoIntent ? "redirecting" : null,
+  );
+  const [redirectMessage, setRedirectMessage] = useState<string | null>(null);
+
+  // Stripe から「戻る」でこのページがブラウザの保存から復元されたとき、移動中の画面のまま止まらないようにする
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setRedirectStatus(null);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
+
+  /** 決済画面を開く。開けなかったとき（以前は何も出なかった・268-C Q2）は理由ともう一度のボタンを出す */
+  const openCheckout = async (plan: PlanType, intentDuration: PlanDuration) => {
+    const view = getPlanPriceView(plan, intentDuration);
+    const totalForDuration = intentDuration === 3 ? view.total3m : view.monthly1m;
+    trackBeginCheckout(plan, totalForDuration, intentDuration);
+    const returnUrl = `${window.location.origin}/subscription/success?plan=${plan}&duration=${intentDuration}`;
+    try {
+      const { url, error, restored, message } = await createCheckoutSession(
+        returnUrl,
+        plan,
+        intentDuration
+      );
+      if (url) {
+        window.location.href = url;
+        return;
+      }
+      if (restored) {
+        setRedirectMessage(
+          message ||
+            "既存の契約を確認し、アカウントに復元しました。ページを再読み込みすると会員として表示されます。"
+        );
+        setRedirectStatus(autoIntent ? "restored" : null);
+        router.refresh();
+        return;
+      }
+      setRedirectMessage(error?.message ?? null);
+      setRedirectStatus(autoIntent ? "error" : null);
+    } catch {
+      setRedirectMessage(null);
+      setRedirectStatus(autoIntent ? "error" : null);
+    }
+  };
 
   // GA4 view_plans（#213 A1）: 料金ページ表示時に1回。from=CTA の出どころ（?from=）。
   // document.referrer はクライアント遷移で更新されないため、出どころは from で見る。
@@ -142,23 +206,28 @@ export function PricingFinal({
       scroll: false,
     });
 
-    // 自動 Checkout 起動。
-    void (async () => {
-      const view = getPlanPriceView(plan, intentDuration);
-      const totalForDuration =
-        intentDuration === 3 ? view.total3m : view.monthly1m;
-      trackBeginCheckout(plan, totalForDuration, intentDuration);
-      const returnUrl = `${window.location.origin}/subscription/success?plan=${plan}&duration=${intentDuration}`;
-      const { url } = await createCheckoutSession(
-        returnUrl,
-        plan,
-        intentDuration
-      );
-      if (url) {
-        window.location.href = url;
-      }
-    })();
+    // 自動 Checkout 起動。openCheckout の状態更新は通信の後（同期では呼ばない）。
+    // intentConsumed で一度だけ動くので、毎回作り直される openCheckout は依存に入れない。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void openCheckout(plan, intentDuration);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, isLoggedIn, isSubscribed, router, pathname]);
+
+  if (autoIntent && redirectStatus) {
+    return (
+      <CheckoutRedirectScreen
+        intent={autoIntent}
+        status={redirectStatus}
+        message={redirectMessage}
+        onRetry={() => {
+          setRedirectStatus("redirecting");
+          setRedirectMessage(null);
+          void openCheckout(autoIntent.plan, autoIntent.duration);
+        }}
+        onBack={() => setRedirectStatus(null)}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-[1040px] px-4 py-12">
