@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IntentPrefetchLink } from "@/components/common/IntentPrefetchLink";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,11 @@ import { signUp } from "../actions";
 import { createClient } from "@/lib/supabase/client";
 import { sanitizeRedirect } from "@/lib/safe-redirect";
 import { parseSignupPlanIntent } from "@/lib/pricing/intent";
+import {
+  buildTouchPayload,
+  recordSignupFailure,
+  startSignupAttempt,
+} from "@/lib/acquisition/touch-client";
 
 type TabId = "new" | "bono-member";
 
@@ -49,6 +54,11 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 登録の試行番号（#378）: 失敗と成功をつなぐための乱数。開くたびに作り直す
+  const attemptIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    attemptIdRef.current = startSignupAttempt();
+  }, []);
 
   // 既にログインしている場合はリダイレクト
   useEffect(() => {
@@ -75,6 +85,7 @@ export default function SignupPage() {
     if (!isPasswordLongEnough(password)) {
       setError(PASSWORD_TOO_SHORT_MESSAGE);
       trackSignupError("password_too_short", hasPlan);
+      recordSignupFailure("password_too_short", attemptIdRef.current, hasPlan);
       return;
     }
 
@@ -89,6 +100,12 @@ export default function SignupPage() {
       formData.append("confirmPassword", password);
       if (redirectTo) {
         formData.append("redirectTo", redirectTo);
+      }
+      // 入口の記録（#378）。経路・端末・試行番号だけ（個人情報なし）
+      try {
+        formData.append("touch", JSON.stringify(buildTouchPayload(hasPlan, attemptIdRef.current)));
+      } catch {
+        // 記録できなくても登録は進める
       }
 
       const result = await signUp(formData);
@@ -105,6 +122,7 @@ export default function SignupPage() {
       // 以前はボタンが戻るだけで何も表示されず、記録も残らなかった（#321 S5）
       setError(SIGNUP_REQUEST_FAILED_MESSAGE);
       reportSignupRequestFailed(err, email, hasPlan);
+      recordSignupFailure("connection", attemptIdRef.current, hasPlan);
     } finally {
       setIsSubmitting(false);
     }
@@ -143,6 +161,9 @@ export default function SignupPage() {
             onInvalidCapture={(e) => {
               const reason = invalidFieldReason((e.target as HTMLElement).id);
               if (reason) trackSignupError(reason, hasPlan);
+              if (reason === "invalid_email" || reason === "invalid_password") {
+                recordSignupFailure(reason, attemptIdRef.current, hasPlan);
+              }
             }}
           >
             <CardContent className="pt-6 space-y-4">

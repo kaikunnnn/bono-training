@@ -8,6 +8,12 @@ import { reportAuthError } from "@/lib/monitoring";
 import { withSignUpMarker } from "@/lib/auth-markers";
 import { sanitizeRedirect } from "@/lib/safe-redirect";
 import { PASSWORD_TOO_SHORT_MESSAGE, isPasswordLongEnough } from "@/lib/auth-password";
+import {
+  buildAcquisitionTouchRow,
+  classifySupabaseSignupError,
+  parseTouchPayloadJson,
+} from "@/lib/acquisition/acquisition-utils";
+import { insertAcquisitionTouch, insertSignupFailure } from "@/lib/acquisition/store";
 
 export interface AuthResult {
   error?: string;
@@ -68,6 +74,8 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
   const password = formData.get("password") as string;
   const confirmPassword = formData.get("confirmPassword") as string;
   const redirectTo = formData.get("redirectTo") as string | null;
+  // 入口の記録（#378）: 最初に来た経路・直前に来た経路・端末・試行番号。サーバーで整形し直す
+  const touch = parseTouchPayloadJson(formData.get("touch"));
 
   if (!email || !password) {
     return { error: "メールアドレスとパスワードを入力してください" };
@@ -78,13 +86,20 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
   }
 
   if (!isPasswordLongEnough(password)) {
+    await insertSignupFailure({
+      reason: "password_too_short",
+      stage: "server",
+      attemptId: touch.attemptId,
+      hasPlan: touch.hasPlan,
+    });
     return { error: PASSWORD_TOO_SHORT_MESSAGE };
   }
 
+  let newUserId: string | null = null;
   try {
     const supabase = await createClient();
 
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
@@ -99,8 +114,15 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
         message: error.message,
         path: "/signup",
       });
+      await insertSignupFailure({
+        reason: classifySupabaseSignupError(error.code, error.message),
+        stage: "server",
+        attemptId: touch.attemptId,
+        hasPlan: touch.hasPlan,
+      });
       return { error: translateAuthError(error.message) };
     }
+    newUserId = data.user?.id ?? null;
   } catch (err) {
     // Supabase に届かなかった登録も数えられるように記録する（#321 S5）
     await reportAuthError({
@@ -109,7 +131,19 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
       message: `connection: ${err instanceof Error ? err.message : String(err)}`,
       path: "/signup",
     });
+    await insertSignupFailure({
+      reason: "connection",
+      stage: "server",
+      attemptId: touch.attemptId,
+      hasPlan: touch.hasPlan,
+    });
     return { error: translateConnectionError(err) };
+  }
+
+  // 登録できた人の入口を1行残す（#378）。失敗しても登録は止めない（insert は例外を投げない）。
+  // redirect() は例外で動くので、その前に書く
+  if (newUserId) {
+    await insertAcquisitionTouch(buildAcquisitionTouchRow(newUserId, "signup", touch));
   }
 
   // 登録成功後、自動ログインしてリダイレクト

@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/client";
 import type { PlanType, PlanDuration } from "@/types/subscription";
 import { readPricingSource, readPricingSourcePath } from "@/lib/pricing-source";
 import { readFirstTouch } from "@/lib/first-touch";
+import { recordCheckoutStart } from "@/lib/acquisition/touch-client";
 
 /**
  * Stripeチェックアウトセッションを作成する
@@ -42,6 +43,8 @@ export async function createCheckoutSession(
     // どちらも個人を特定しない値だけ。Edge Function 側で再検証し、新規契約のときだけ metadata に載せる。
     const sourcePath = readPricingSourcePath();
     const firstTouch = readFirstTouch();
+    // #378: 決済ボタンを押したときの経路を、決済とは別に DB に残す（待たない・失敗しても決済は進む）
+    recordCheckoutStart();
 
     console.log(
       `Checkout開始: プラン=${planType}, 期間=${duration}ヶ月, 出どころ=${sourceGroup ?? "direct"}`

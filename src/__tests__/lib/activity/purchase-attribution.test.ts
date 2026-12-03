@@ -95,7 +95,11 @@ describe("normalizeYt / normalizeUtmValue / normalizeReferrerHost / timestamp", 
     ).toBeNull();
     expect(extractReferrerHost("", "x.com")).toBeNull();
     expect(extractReferrerHost("not a url", "x.com")).toBeNull();
-    expect(extractReferrerHost("android-app://com.google", "x.com")).toBeNull();
+    // Android アプリの参照元はパッケージ名で残す（#378）
+    expect(
+      extractReferrerHost("android-app://com.google.android.youtube/", "x.com")
+    ).toBe("com.google.android.youtube");
+    expect(extractReferrerHost("ftp://example.com/a", "x.com")).toBeNull();
   });
   it("日時は2020年〜現在+1日だけ", () => {
     expect(normalizeAttributionTimestamp("2026-10-01T00:00:00Z", NOW)).toBe(
