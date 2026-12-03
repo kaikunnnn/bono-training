@@ -1,6 +1,6 @@
 /**
  * 常設の文面の文面（327-D〜）。本番の文面は member_mail_campaigns の行が正で、ここはその写し。
- * 登録は scripts/member-mail/register-onboarding-day2.sql / day5.sql / day9.sql（本番への登録・承認はオーナーが行う）。
+ * 登録は scripts/member-mail/register-onboarding-day2.sql / day5.sql / day9.sql / register-renewal-first-3m.sql（本番への登録・承認はオーナーが行う）。
  * テスト（standing.test.ts）で、SQL の本文とここが一致していること・送れる文面であることを確かめる。
  *
  * 書き方は content.ts の決まり（段落は空行・見出しは "## "・箇条書きは "- "・リンクは [文字](https://...)）。
@@ -97,6 +97,29 @@ export const ONBOARDING_DAY9_COPY = {
 [30分の相談を予約する](https://cal.com/takumikai/30min)
 
 迷っていることは、人に話してみるだけで整理できることも多いです。話してみたくなったら、いつでもどうぞ。
+
+BONO　カイクン`,
+} as const;
+
+/**
+ * 3ヶ月プランの初回の更新前の声かけ（更新の21日前の朝・kind=renewal）。登録は scripts/member-mail/register-renewal-first-3m.sql。
+ * 確定版（2026-12-02 オーナー決定）をそのまま。主役はマイページ、30分の相談は1行だけ。
+ * 更新・解約・支払いの話はしない。リンクの印は renewal の email_pw（types.ts の FROM_OF_STANDING の説明）
+ */
+export const RENEWAL_FIRST_3M_COPY = {
+  label: "初回の更新前の声かけ（3ヶ月プラン・更新21日前の朝）",
+  subject: "次にやるレッスン、マイページで選べます",
+  preheader: "決めきれないときは、30分の相談もできます",
+  body: `カイクンです。
+
+マイページには、進めているレッスンと、その次に読む記事が並んでいます。まだどれも始めていなければ、そこからレッスンの一覧に移れます。
+次になにをやるか決めるときは、まずここを開いてみてください。
+
+[マイページを開く](https://www.bo-no.design/mypage)
+
+ひとりで決めきれないときは、30分話しながら一緒に考えることもできます（無料）。
+
+[30分の相談を予約する](https://cal.com/takumikai/30min)
 
 BONO　カイクン`,
 } as const;

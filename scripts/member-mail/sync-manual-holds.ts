@@ -1,0 +1,238 @@
+/**
+ * 連絡済みの一覧（オーナーのローカルの contacted.json）を member_mail_manual_holds に写す（更新前の声かけ renewal_first_3m で外す人）。
+ * オーナーが `!` で実行する（週1回。毎週月曜の数字チェックと同じタイミング）。
+ *
+ *   npx tsx scripts/member-mail/sync-manual-holds.ts            … dry-run（既定。読むだけ。件数だけ出す）
+ *   npx tsx scripts/member-mail/sync-manual-holds.ts --apply    … 書き込む（一致しなかった件数が0のときだけ）
+ *   オプション: --keys-file <path>      （既定 ~/Library/Application Support/BONOAnalytics/news-mail.env）
+ *               --contacted-file <path> （既定 ~/Library/Application Support/BONOAnalytics/contacted.json）
+ *
+ * - 鍵のファイルから読む鍵: SUPABASE_URL・SUPABASE_SERVICE_ROLE_KEY・STRIPE_API_KEY（Stripe の読み取り専用の鍵。分析側と同じ名前）
+ * - user_id の引き方は分析側と同じ道: 一覧のメール ＝ Stripe 顧客のメール → Stripe 顧客 → stripe_customers（live）の user_id
+ * - 一致しなかった件数・読めない日付やメール・読めなかった Stripe 顧客が1件でもあれば --apply でも書かない
+ * - 書くとき: 一致した人を入れる／直す、一覧から消えた人を消す、最後に同期した時刻（member_mail_settings.manual_holds_synced_at）を入れる
+ * - 日付が空の人は、表にもう行があればその日のまま、無ければ今日（日本時間）を連絡日にする
+ * ★メール・名前・user_id・顧客ID は表示しない（件数だけ）。エラーも状態コードだけを出す（文言にメールが入りうるため）
+ * ★本番の表に書くのはオーナーだけ。エージェントは実行しない
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { jstDateString } from "../../src/lib/member-mail/dates";
+import {
+  applyBlockReason,
+  emailKey,
+  parseContacted,
+  planManualHoldsSync,
+  type ParsedContacted,
+  type SyncCounts,
+} from "../../src/lib/member-mail/manual-holds-sync";
+
+const DEFAULT_KEYS_FILE = join(homedir(), "Library/Application Support/BONOAnalytics/news-mail.env");
+const DEFAULT_CONTACTED_FILE = join(homedir(), "Library/Application Support/BONOAnalytics/contacted.json");
+const PRODUCTION_PROJECT_REF = "fryogvfhymnpiqwssmuu";
+const KEYS = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "STRIPE_API_KEY"] as const;
+type Keys = Partial<Record<(typeof KEYS)[number], string>>;
+const PAGE = 1000;
+const CHUNK = 100;
+const STRIPE_WORKERS = 8;
+
+const argv = process.argv.slice(2);
+
+function argValue(name: string): string | null {
+  const i = argv.indexOf(name);
+  if (i === -1) return null;
+  const v = argv[i + 1];
+  return v && !v.startsWith("--") ? v : null;
+}
+
+function stop(message: string): never {
+  console.log(message);
+  process.exit(2);
+}
+
+/** KEY=VALUE の行を読む（# のコメント・空行・前後の引用符を無視）。使う鍵だけを返す。値は表示しない */
+function readKeys(path: string): Keys {
+  const out: Keys = {};
+  for (const raw of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^(?:export\s+)?([A-Z_]+)\s*=\s*(.*)$/.exec(line);
+    if (!m || !(KEYS as readonly string[]).includes(m[1])) continue;
+    const value = m[2].replace(/^(['"])(.*)\1$/, "$2");
+    if (value) out[m[1] as (typeof KEYS)[number]] = value;
+  }
+  return out;
+}
+
+function isLocalUrl(url: string): boolean {
+  return /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url);
+}
+
+/** stripe_customers（live）の 顧客ID → user_id */
+async function readCustomerUsers(client: SupabaseClient): Promise<{ customerId: string; userId: string }[]> {
+  const out: { customerId: string; userId: string }[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await client
+      .from("stripe_customers")
+      .select("id, user_id, stripe_customer_id")
+      .eq("environment", "live")
+      .not("user_id", "is", null)
+      .order("id")
+      .range(from, from + PAGE - 1);
+    if (error) stop(`stripe_customers を読めませんでした（${error.code || "unknown"}）`);
+    for (const r of data ?? []) {
+      if (typeof r.user_id === "string" && typeof r.stripe_customer_id === "string") {
+        out.push({ customerId: r.stripe_customer_id, userId: r.user_id });
+      }
+    }
+    if (!data || data.length < PAGE) break;
+  }
+  return out;
+}
+
+/** 今の表の中身 user_id → contacted_on */
+async function readExisting(client: SupabaseClient): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await client
+      .from("member_mail_manual_holds")
+      .select("user_id, contacted_on")
+      .order("user_id")
+      .range(from, from + PAGE - 1);
+    if (error) stop(`連絡済みの表を読めませんでした（${error.code || "unknown"}）。マイグレーション 20261203100000 を当てたか確かめてください`);
+    for (const r of data ?? []) out.set(r.user_id as string, String(r.contacted_on));
+    if (!data || data.length < PAGE) break;
+  }
+  return out;
+}
+
+/** Stripe 顧客のメール（照合用）を読む。権限が無ければ止める。読めなかった・削除済みの顧客は failures に数える */
+async function readCustomerEmails(
+  apiKey: string,
+  customerIds: readonly string[],
+): Promise<{ emails: Map<string, string>; failures: number }> {
+  const emails = new Map<string, string>();
+  let failures = 0;
+  let noPermission = false;
+  const queue = [...new Set(customerIds)];
+  async function worker() {
+    for (;;) {
+      const id = queue.shift();
+      if (id === undefined || noPermission) return;
+      try {
+        const res = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(id)}`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (res.status === 401 || res.status === 403) {
+          noPermission = true;
+          return;
+        }
+        if (!res.ok) {
+          failures += 1;
+          continue;
+        }
+        const body = (await res.json()) as { deleted?: boolean; email?: unknown };
+        if (body.deleted) {
+          failures += 1;
+          continue;
+        }
+        const key = emailKey(body.email);
+        if (key) emails.set(id, key);
+      } catch {
+        failures += 1;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: STRIPE_WORKERS }, worker));
+  if (noPermission) stop("Stripe の鍵に顧客を読む権限がありません（401/403）。何もせずに止めます");
+  return { emails, failures };
+}
+
+function printCounts(counts: SyncCounts, stripeFailures: number) {
+  console.log(
+    [
+      `一覧の人数: ${counts.listed}`,
+      `一致した: ${counts.matched}`,
+      `一致しなかった: ${counts.unmatched}`,
+      `日付が空: ${counts.blankDates}`,
+      `日付が読めない: ${counts.invalidDates}`,
+      `メールが読めない行: ${counts.invalidEmails}`,
+      `Stripe の顧客を読めなかった: ${stripeFailures}`,
+      `表に入れる: ${counts.toInsert}`,
+      `表の日付を直す: ${counts.toUpdate}`,
+      `表から消す: ${counts.toDelete}`,
+      `変わらない: ${counts.unchanged}`,
+    ].join("\n"),
+  );
+}
+
+async function main() {
+  const apply = argv.includes("--apply");
+  const keysFile = argValue("--keys-file") ?? DEFAULT_KEYS_FILE;
+  const contactedFile = argValue("--contacted-file") ?? DEFAULT_CONTACTED_FILE;
+  if (!existsSync(keysFile)) stop("鍵のファイルがありません");
+  if (!existsSync(contactedFile)) stop("連絡済みの一覧（contacted.json）がありません");
+  const keys = readKeys(keysFile);
+  const url = keys.SUPABASE_URL ?? "";
+  if (!url || !keys.SUPABASE_SERVICE_ROLE_KEY) stop("鍵のファイルに SUPABASE_URL と SUPABASE_SERVICE_ROLE_KEY が要ります");
+  if (!keys.STRIPE_API_KEY) stop("鍵のファイルに STRIPE_API_KEY（Stripe の読み取り専用の鍵）が要ります");
+  const local = isLocalUrl(url);
+  if (!local && !url.includes(PRODUCTION_PROJECT_REF)) stop("SUPABASE_URL がローカルでも本番のプロジェクトでもありません。何もせずに止めます");
+
+  let contacted: ParsedContacted;
+  try {
+    contacted = parseContacted(JSON.parse(readFileSync(contactedFile, "utf8")));
+  } catch {
+    stop("連絡済みの一覧を読めませんでした（JSON の形を確かめてください）");
+  }
+
+  const client = createClient(url, keys.SUPABASE_SERVICE_ROLE_KEY!, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const [customerUsers, existing] = await Promise.all([readCustomerUsers(client), readExisting(client)]);
+  const { emails, failures } = await readCustomerEmails(
+    keys.STRIPE_API_KEY!,
+    customerUsers.map((c) => c.customerId),
+  );
+  const today = jstDateString(new Date());
+  const plan = planManualHoldsSync({ contacted, customerEmails: emails, customerUsers, existing, today });
+
+  console.log(`向け先: ${local ? "ローカル" : "本番"}／${apply ? "書き込む（--apply）" : "dry-run（書き込まない）"}`);
+  printCounts(plan.counts, failures);
+  if (!apply) {
+    console.log("dry-run なので書き込んでいません。内容がよければ --apply を付けて実行してください");
+    return;
+  }
+  const block = applyBlockReason(plan.counts, failures);
+  if (block) stop(`${block}。書き込まずに止めます（一覧のメールを確かめてから、もう一度 dry-run してください）`);
+
+  const rows = [...plan.upserts].map(([user_id, contacted_on]) => ({ user_id, contacted_on }));
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const { error } = await client
+      .from("member_mail_manual_holds")
+      .upsert(rows.slice(i, i + CHUNK), { onConflict: "user_id" });
+    if (error) stop(`表に書けませんでした（${error.code || "unknown"}）。途中まで書いた可能性があります。もう一度実行してください`);
+  }
+  for (let i = 0; i < plan.deletes.length; i += CHUNK) {
+    const { error } = await client
+      .from("member_mail_manual_holds")
+      .delete()
+      .in("user_id", plan.deletes.slice(i, i + CHUNK));
+    if (error) stop(`表から消せませんでした（${error.code || "unknown"}）。もう一度実行してください`);
+  }
+  const { error: syncError } = await client
+    .from("member_mail_settings")
+    .update({ manual_holds_synced_at: new Date().toISOString() })
+    .eq("id", 1);
+  if (syncError) stop(`同期した時刻を残せませんでした（${syncError.code || "unknown"}）。もう一度実行してください`);
+  console.log("書き込みました");
+}
+
+main().catch(() => {
+  // 文言にメールなどが入りうるので出さない
+  console.log("途中で止まりました（詳細は出していません）");
+  process.exit(1);
+});

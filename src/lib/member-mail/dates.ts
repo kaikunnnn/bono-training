@@ -28,6 +28,11 @@ export function jstDaysBetween(from: Date, now: Date): number {
   return Math.round((jstDayStart(now).getTime() - jstDayStart(from).getTime()) / DAY_MS);
 }
 
+/** 日本時間の日付（YYYY-MM-DD）。連絡済みの表の contacted_on（date）と比べるのに使う */
+export function jstDateString(at: Date): string {
+  return new Date(at.getTime() + JST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 /**
  * 次の月曜 8:00（日本時間）。今がちょうど月曜 8:00 以降なら翌週の月曜。
  * お知らせ（news）の「次の送る枠」＝送り始めの時刻（#366。月曜の朝の実行から書き出して送り始める）

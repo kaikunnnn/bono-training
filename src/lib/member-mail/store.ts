@@ -15,7 +15,9 @@ import {
   MAIL_CATEGORIES,
   MAIL_KINDS,
   MAIL_MODES,
+  WEEKLY_CAP_EXEMPT_KINDS,
   type Campaign,
+  type ContractRow,
   type ConsultBookingStatus,
   type ConsultBookingStore,
   type CountSummary,
@@ -44,6 +46,8 @@ const UNSUBSCRIBES = "member_mail_unsubscribes";
 const SUPPRESSIONS = "member_mail_suppressions";
 const ACTIVITY = "member_activity_events";
 const SUBSCRIPTIONS = "subscriptions";
+const MANUAL_HOLDS = "member_mail_manual_holds";
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** 送った（送信中・要確認を含む）とみなす状態 */
 const MAILED_STATUSES = ["sending", "sent", "needs_review"];
 /** in() に渡す user_id の数（URL の長さを抑える） */
@@ -115,8 +119,13 @@ function mapMember(r: DbRow): MemberCandidate {
     cancelAtPeriodEnd: Boolean(r.cancel_at_period_end),
     createdAt: toDate(r.created_at),
     stripeSubscriptionId: typeof r.stripe_subscription_id === "string" ? r.stripe_subscription_id : null,
+    currentPeriodEnd: toDate(r.current_period_end),
+    cancelAt: toDate(r.cancel_at),
   };
 }
+
+/** 週1通までに数えない種類（renewal）を外す PostgREST の値（例: (renewal)） */
+const WEEKLY_CAP_EXEMPT_LIST = `(${WEEKLY_CAP_EXEMPT_KINDS.join(",")})`;
 
 function mapDelivery(row: DbRow): DeliveryRow {
   return {
@@ -155,7 +164,9 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
   function paidMemberQuery(userId?: string) {
     let q = client
       .from("user_subscriptions")
-      .select("user_id, plan_type, duration, cancel_at_period_end, created_at, stripe_subscription_id")
+      .select(
+        "user_id, plan_type, duration, cancel_at_period_end, cancel_at, current_period_end, created_at, stripe_subscription_id",
+      )
       .eq("environment", "live")
       .eq("is_active", true)
       .not("stripe_subscription_id", "is", null)
@@ -348,6 +359,82 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
       return data && data.length > 0 ? toDate(data[0].start_timestamp) : null;
     },
 
+    async listRenewalCandidates(from, to) {
+      const out: MemberCandidate[] = [];
+      for (let page = 0; ; page += PAGE) {
+        const { data, error } = await paidMemberQuery()
+          .eq("duration", 3)
+          .gte("current_period_end", from.toISOString())
+          .lt("current_period_end", to.toISOString())
+          .order("user_id", { ascending: true })
+          .range(page, page + PAGE - 1);
+        if (error) fail("renewal candidates", error);
+        for (const r of data ?? []) out.push(mapMember(r as DbRow));
+        if (!data || data.length < PAGE) break;
+      }
+      return out;
+    },
+
+    async listUserContracts(userIds) {
+      const out: ContractRow[] = [];
+      for (const ids of chunks(userIds, ID_CHUNK)) {
+        for (let page = 0; ; page += PAGE) {
+          const { data, error } = await client
+            .from(SUBSCRIPTIONS)
+            .select("id, user_id, stripe_subscription_id, start_timestamp, end_timestamp")
+            .eq("environment", "live")
+            .in("user_id", ids)
+            .order("id")
+            .range(page, page + PAGE - 1);
+          if (error) fail("user contracts", error);
+          for (const r of data ?? []) {
+            const start = toDate(r.start_timestamp);
+            if (!start || typeof r.stripe_subscription_id !== "string") continue;
+            out.push({
+              userId: r.user_id as string,
+              stripeSubscriptionId: r.stripe_subscription_id,
+              start,
+              end: toDate(r.end_timestamp),
+            });
+          }
+          if (!data || data.length < PAGE) break;
+        }
+      }
+      return out;
+    },
+
+    async hasSignedIn(userId) {
+      const { data, error } = await client.auth.admin.getUserById(userId);
+      if (error) {
+        if (error.status === 404) return false;
+        fail("user lookup", { code: String(error.status ?? "unknown") });
+      }
+      return toDate(data?.user?.last_sign_in_at) !== null;
+    },
+
+    async listManualHoldUserIds(userIds, sinceDay) {
+      // テーブル: supabase/migrations/20261203100000_member_mail_manual_holds.sql。contacted_on は日本時間の日付
+      if (!YMD_RE.test(sinceDay)) fail("manual holds read", { code: "invalid_day" });
+      const ids = new Set<string>();
+      for (const part of chunks(userIds, ID_CHUNK)) {
+        const { data, error } = await client
+          .from(MANUAL_HOLDS)
+          .select("user_id")
+          .in("user_id", part as string[])
+          .gte("contacted_on", sinceDay);
+        if (error) fail("manual holds read", error);
+        for (const r of data ?? []) ids.add(r.user_id as string);
+      }
+      return ids;
+    },
+
+    async getManualHoldsSyncedAt() {
+      // getSettings と分けて読む（列が無い＝マイグレーション前でも weekly などの処理を止めないため）
+      const { data, error } = await client.from(SETTINGS).select("manual_holds_synced_at").eq("id", 1).maybeSingle();
+      if (error) fail("manual holds sync read", error);
+      return toDate((data as DbRow | null)?.manual_holds_synced_at);
+    },
+
     async countStandingMailsSince(since, userIds) {
       // 常設の文面（standing_key あり）の本番の送信だけを数える。文面の表を内部結合して standing_key で絞る
       const counts = new Map<string, number>();
@@ -492,6 +579,8 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
           .select("user_id")
           .eq("audience", "all")
           .in("category", categories as string[])
+          // renewal（更新前の声かけ）は週1通までに数えない（WEEKLY_CAP_EXEMPT_KINDS）
+          .not("kind", "in", WEEKLY_CAP_EXEMPT_LIST)
           .in("status", ["sending", "sent", "needs_review"])
           .neq("campaign_id", excludeCampaignId)
           .gte("sending_at", since.toISOString())
@@ -511,6 +600,8 @@ export function createSupabaseMailStore(client: SupabaseClient): SupabaseMailSto
         .eq("user_id", userId)
         .eq("audience", "all")
         .in("category", categories as string[])
+        // renewal（更新前の声かけ）は週1通までに数えない（WEEKLY_CAP_EXEMPT_KINDS）
+        .not("kind", "in", WEEKLY_CAP_EXEMPT_LIST)
         .in("status", ["sending", "sent", "needs_review"])
         .neq("campaign_id", excludeCampaignId)
         .gte("sending_at", since.toISOString())

@@ -195,9 +195,13 @@ export interface RenderedMail {
   text: string;
 }
 
-/** リンクに付ける印（常設の文面はその文面ごとの印。どちらも中身を推測しにくい名前。types.ts の対応表） */
+/**
+ * リンクに付ける印（常設の文面はその文面ごとの印。文面ごとの印が無い常設の文面は種類の印。
+ * どちらも中身を推測しにくい名前。types.ts の対応表）
+ */
 export function fromMarkerOf(campaign: Pick<Campaign, "kind" | "standingKey">): string {
-  return isStandingKey(campaign.standingKey) ? FROM_OF_STANDING[campaign.standingKey] : FROM_OF_KIND[campaign.kind];
+  const own = isStandingKey(campaign.standingKey) ? FROM_OF_STANDING[campaign.standingKey] : undefined;
+  return own ?? FROM_OF_KIND[campaign.kind];
 }
 
 /** 1通分を組み立てる（差し込むのは配信停止のURLだけ。名前などは入れない） */

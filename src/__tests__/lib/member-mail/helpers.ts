@@ -2,6 +2,7 @@
 // fixture のアドレスは example.invalid のみ（実在のアドレス・名前は書かない）。
 import type {
   Campaign,
+  ContractRow,
   ConsultBookingStatus,
   ConsultBookingStore,
   CountSummary,
@@ -24,6 +25,7 @@ import type {
   WebhookApplyResult,
   WebhookStore,
 } from "@/lib/member-mail/types";
+import { WEEKLY_CAP_EXEMPT_KINDS } from "@/lib/member-mail/types";
 import type { MailDeps } from "@/lib/member-mail/process";
 import { buildLessonIndex, type LessonIndex } from "@/lib/member-mail/learned";
 
@@ -64,8 +66,19 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
   progress: ProgressEvent[] = [];
   /** member_mail_settings.test_email_prefixes（テストでは架空の頭だけを使う） */
   testEmailPrefixes: string[] = [];
-  /** public.subscriptions（live）の行: 契約ID と start_timestamp。同じ契約に複数行あってもよい */
-  contracts: { subscriptionId: string; start: Date }[] = [];
+  /**
+   * public.subscriptions（live）の行: 契約ID と start_timestamp。同じ契約に複数行あってもよい。
+   * userId を省くと、その契約ID を今の契約に持つ会員の行とみなす。end を省くと start + 30日
+   */
+  contracts: { subscriptionId: string; start: Date; end?: Date; userId?: string }[] = [];
+  /** 新サイトに一度もログインしていない人（auth の last_sign_in_at が無い）。既定は全員ログイン済み */
+  neverSignedIn = new Set<string>();
+  /** member_mail_manual_holds（user_id → 連絡日 YYYY-MM-DD） */
+  manualHolds = new Map<string, string>();
+  /** member_mail_settings.manual_holds_synced_at */
+  manualHoldsSyncedAt: Date | null = null;
+  /** true にすると連絡済みの表が読めない（表が無い＝マイグレーション前）ふりをする */
+  manualHoldsUnavailable = false;
   /** member_mail_consult_bookings（30分相談の予約。DB 関数と同じ決まり: uid ごとに1行・取り消しは戻さない） */
   consultBookings = new Map<
     string,
@@ -168,6 +181,36 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
   async getContractStart(id: string) {
     return this.contractStart(id);
   }
+  async listRenewalCandidates(from: Date, to: Date) {
+    return this.members.filter(
+      (m) => m.duration === 3 && m.currentPeriodEnd && m.currentPeriodEnd >= from && m.currentPeriodEnd < to,
+    );
+  }
+  async listUserContracts(userIds: readonly string[]): Promise<ContractRow[]> {
+    const out: ContractRow[] = [];
+    for (const c of this.contracts) {
+      const userId = c.userId ?? this.members.find((m) => m.stripeSubscriptionId === c.subscriptionId)?.userId;
+      if (!userId || !userIds.includes(userId)) continue;
+      out.push({
+        userId,
+        stripeSubscriptionId: c.subscriptionId,
+        start: c.start,
+        end: c.end ?? new Date(c.start.getTime() + 30 * 86400000),
+      });
+    }
+    return out;
+  }
+  async hasSignedIn(userId: string) {
+    return !this.neverSignedIn.has(userId);
+  }
+  async listManualHoldUserIds(userIds: readonly string[], sinceDay: string) {
+    if (this.manualHoldsUnavailable) throw new Error("manual holds read failed: 42P01");
+    return new Set(userIds.filter((id) => this.manualHolds.has(id) && this.manualHolds.get(id)! >= sinceDay));
+  }
+  async getManualHoldsSyncedAt() {
+    if (this.manualHoldsUnavailable) throw new Error("manual holds sync read failed: 42703");
+    return this.manualHoldsSyncedAt;
+  }
   async countStandingMailsSince(since: Date, userIds: readonly string[]) {
     const out = new Map<string, number>();
     for (const d of this.deliveries) {
@@ -224,6 +267,8 @@ export class MemStore implements MailStore, UnsubscribeStore, WebhookStore, Cons
     return (
       d.audience === "all" &&
       categories.includes(d.category) &&
+      // 週1通までに数えない種類（renewal）は数えない（store.ts と同じ）
+      !WEEKLY_CAP_EXEMPT_KINDS.includes(d.kind) &&
       ["sending", "sent", "needs_review"].includes(d.status) &&
       d.campaignId !== exclude &&
       d.sendingAt !== null &&
