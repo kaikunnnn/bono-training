@@ -30,11 +30,11 @@ export default function LessonContentItem({
   return (
     <IntentPrefetchLink
       href={lessonUrl}
-      className="group flex items-center gap-6 p-6 bg-white rounded-2xl border-2 border-gray-200 hover:border-gray-400 shadow-[0_1px_24px_rgba(0,0,0,0.08)] hover:shadow-[0_4px_32px_rgba(0,0,0,0.12)] will-change-transform"
+      className="group flex items-center gap-4 p-4 sm:gap-6 sm:p-6 bg-white rounded-2xl border-2 border-gray-200 hover:border-gray-400 shadow-[0_1px_24px_rgba(0,0,0,0.08)] hover:shadow-[0_4px_32px_rgba(0,0,0,0.12)] will-change-transform"
       style={{ transition: 'transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease' }}
     >
-      {/* アイコン画像 - 右側のみ角丸 */}
-      <div className="relative flex-shrink-0 w-[106px] h-[160px] overflow-hidden rounded-r-lg shadow-[0_1px_24px_rgba(0,0,0,0.16)]">
+      {/* アイコン画像 - 右側のみ角丸（スマホ幅では小さくして文字の幅を確保する） */}
+      <div className="relative flex-shrink-0 w-[72px] h-[108px] sm:w-[106px] sm:h-[160px] overflow-hidden rounded-r-lg shadow-[0_1px_24px_rgba(0,0,0,0.16)]">
         {imageUrl ? (
           <Image
             src={imageUrl}
@@ -52,11 +52,11 @@ export default function LessonContentItem({
       </div>
 
       {/* コンテンツ情報 */}
-      <div className="flex-1 min-w-0 space-y-5">
+      <div className="flex-1 min-w-0 space-y-3 sm:space-y-5">
         {/* ラベル + タイトル */}
         <div className="space-y-1">
           <p className="text-[10px] font-bold text-text-muted">レッスン</p>
-          <TitleTag className="text-base font-bold text-text-primary leading-[1.4] group-hover:text-primary transition-colors">
+          <TitleTag className="[word-break:auto-phrase] text-base font-bold text-text-primary leading-[1.4] group-hover:text-primary transition-colors">
             {content.title}
           </TitleTag>
         </div>
@@ -66,14 +66,14 @@ export default function LessonContentItem({
 
         {/* 説明 */}
         {content.description && (
-          <p className="text-base text-text-muted leading-[1.4] line-clamp-2">
+          <p className="text-sm sm:text-base text-text-muted leading-[1.5] sm:leading-[1.4] line-clamp-3 sm:line-clamp-2">
             {content.description}
           </p>
         )}
       </div>
 
-      {/* 矢印アイコン */}
-      <div className="flex-shrink-0">
+      {/* 矢印アイコン（スマホ幅では本文の幅を確保するため非表示。カード全体がリンクなので押せる範囲は変わらない） */}
+      <div className="hidden sm:block flex-shrink-0">
         <div className="w-8 h-8 flex items-center justify-center rounded-full border border-gray-200 group-hover:border-gray-300 group-hover:bg-gray-50 transition-colors">
           <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-gray-600 transition-[transform,color] duration-200 group-hover:translate-x-0.5" />
         </div>
