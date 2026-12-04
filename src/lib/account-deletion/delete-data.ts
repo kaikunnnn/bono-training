@@ -5,12 +5,16 @@ import { WITHDRAWN_USER_NAME } from "./eligibility";
 /**
  * 会員1人分のデータを消す（rebono #219）。管理者クライアントで動く。
  *
- * 順番: 下ごしらえ（Sanity の設定・読み取り・書き込みの dryRun、Storage の読み取り。ここで止まれば何も
- * 変えていない）→ 掲示板コメントの匿名化 → Sanity の投稿の匿名化 → Storage のアバター → 外部キーで止まる表・
+ * 2段に分かれている:
+ * - prepareAccountDeletion（事前確認・何も変えない）: DB のマイグレーションが当たっているか
+ *   （account_deletion_schema_ready）、Sanity の設定・読み取り・書き込みの dryRun、Storage の読み取り。
+ *   取り消せない Stripe の即時解約より前に呼ぶ（run.ts）。ここで止まれば、契約にもデータにも触れていない
+ * - deleteAccountData（消す）: 事前確認の結果を受け取って、
+ * 掲示板コメントの匿名化 → Sanity の投稿の匿名化 → Storage のアバター → 外部キーで止まる表・
  * 外部キーの無い表の行 → auth.users（残りの表は外部キーの CASCADE / SET NULL で一緒に処理される）。
- * コメントを最初にするのは、マイグレーション 20261204000000（user_id を NULL 可にする）が未適用の DB では
- * user_id = NULL の書き込みが NOT NULL 違反で失敗し、何も変えずに止まるようにするため（未適用のまま
- * auth.users を消すと、古い CASCADE でコメントが消えてしまう）。
+ * マイグレーション 20261204000000（user_id を NULL 可・SET NULL）が未適用なら、事前確認の schema_check で
+ * 止まる（未適用のまま auth.users を消すと、古い CASCADE でコメントが消えてしまう）。念のため、消す段でも
+ * コメントの匿名化を最初にしている（未適用なら NOT NULL 違反で、それ以上は何も変えずに止まる）。
  * auth.users を最後にするのは、途中で失敗しても本人がもう一度やり直せるようにするため。
  * どの段階も、もう一度実行して同じ結果になる（やり直し可能）。
  *
@@ -67,25 +71,60 @@ function isMissingTable(error: { code?: string; message?: string } | null): bool
   return error.code === "PGRST205" || error.code === "42P01";
 }
 
-export async function deleteAccountData(
+/** 事前確認の結果。deleteAccountData に渡す */
+export interface PreparedAccountDeletion {
+  userId: string;
+  sanityCommit: () => Promise<void>;
+  /** avatars/{uid}/ の中のファイル名 */
+  avatarFiles: string[];
+}
+
+/**
+ * 事前確認（何も変えない）。どれかが通らなければ AccountDeletionError を投げる。
+ * - schema_check: マイグレーション 20261204000000 / 20261204000100 が当たっているか
+ * - sanity_prepare: Sanity の書き込み用の設定・読み取り・書き込みの dryRun
+ * - storage_list: プロフィール画像の一覧
+ */
+export async function prepareAccountDeletion(
   target: DeleteAccountTarget,
   deps: DeleteAccountDeps,
-): Promise<void> {
+): Promise<PreparedAccountDeletion> {
   const { admin, sanity } = deps;
   const { userId } = target;
   if (!userId) throw new AccountDeletionError("input");
 
-  // 0) 下ごしらえ。ここまでは何も変えない（失敗したらそのまま止まる）
+  const { data: ready, error: readyError } = await admin.rpc("account_deletion_schema_ready");
+  if (readyError || ready !== true) throw new AccountDeletionError("schema_check", readyError);
+
   let sanityCommit: () => Promise<void>;
   try {
     sanityCommit = (await sanity.prepare(userId)).commit;
   } catch (err) {
     throw new AccountDeletionError("sanity_prepare", err);
   }
+
   const { data: files, error: listError } = await admin.storage
     .from(AVATAR_BUCKET)
     .list(userId, { limit: 1000 });
   if (listError) throw new AccountDeletionError("storage_list", listError);
+
+  return { userId, sanityCommit, avatarFiles: (files ?? []).map((f) => f.name) };
+}
+
+/**
+ * 消す。prepared を渡さなければ、ここで事前確認もする（テスト・手作業でのやり直し用）
+ */
+export async function deleteAccountData(
+  target: DeleteAccountTarget,
+  deps: DeleteAccountDeps,
+  prepared?: PreparedAccountDeletion,
+): Promise<void> {
+  const { admin } = deps;
+  const { userId } = target;
+  if (!userId) throw new AccountDeletionError("input");
+  const ready = prepared ?? (await prepareAccountDeletion(target, deps));
+  if (ready.userId !== userId) throw new AccountDeletionError("input");
+  const { sanityCommit, avatarFiles } = ready;
 
   // 1) 掲示板コメント: 残して、名前・アイコン・user_id を外す（決定6）
   const { error: commentError } = await admin
@@ -111,10 +150,10 @@ export async function deleteAccountData(
   }
 
   // 3) Storage: プロフィール画像（avatars/{uid}/）。質問・コメントの添付画像は投稿と一緒に残す
-  if (files && files.length > 0) {
+  if (avatarFiles.length > 0) {
     const { error: removeError } = await admin.storage
       .from(AVATAR_BUCKET)
-      .remove(files.map((f) => `${userId}/${f.name}`));
+      .remove(avatarFiles.map((name) => `${userId}/${name}`));
     if (removeError) throw new AccountDeletionError("storage_remove", removeError);
   }
 

@@ -7,6 +7,7 @@ import {
   type StripeCheckResult,
   type SubscriptionRow,
 } from "./eligibility";
+import type { StripeCloseResult } from "./run";
 
 const CHECK_TIMEOUT_MS = 10_000;
 
@@ -46,16 +47,17 @@ const CLOSE_TIMEOUT_MS = 30_000;
 /**
  * 削除の直前の Stripe の後始末を、Edge Function account-deletion-cancel に本人のトークンで頼む。
  * 解約予約済みの契約の即時解約と、開いている Checkout の失効。何度呼んでも同じ結果になる。
- * - ok: 後始末が済み、終わっていない契約は無い（このときだけ DB とアカウントを消してよい）
- * - not_allowed: 予約なしの有料などが残っていて、何もしなかった
- * - failed: 失敗・通信エラー・未デプロイ。何が済んだか分からないので、何も消さない
+ * acceptForfeit は「残り期間が無くなり、返金されない」への本人の同意（関数の側でも、解約する契約が
+ * あるのに同意が無ければ何もしない）。
+ * 応答の形が違う・通信エラー・未デプロイは failed（何が済んだか分からないので、何も消さない）。
  */
 export async function requestStripeClose(
   accessToken: string | null,
-): Promise<"ok" | "not_allowed" | "failed"> {
+  acceptForfeit: boolean,
+): Promise<StripeCloseResult> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !anonKey || !accessToken) return "failed";
+  if (!url || !anonKey || !accessToken) return { status: "failed" };
 
   try {
     const res = await fetch(`${url}/functions/v1/account-deletion-cancel`, {
@@ -65,20 +67,31 @@ export async function requestStripeClose(
         apikey: anonKey,
         "Content-Type": "application/json",
       },
-      body: "{}",
+      body: JSON.stringify({ acceptForfeit: acceptForfeit === true }),
       cache: "no-store",
       signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
     });
-    const body = (await res.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
-    if (res.status === 409 && body?.error === "not_allowed") return "not_allowed";
-    if (res.ok && body?.ok === true) return "ok";
+    const body = (await res.json().catch(() => null)) as
+      | { ok?: unknown; error?: unknown; canceledSubscriptionIds?: unknown }
+      | null;
+    if (res.status === 409) {
+      if (body?.error === "not_allowed") return { status: "not_allowed" };
+      if (body?.error === "consent_required") return { status: "consent_required" };
+      if (body?.error === "customer_conflict") return { status: "conflict" };
+    }
+    if (res.ok && body?.ok === true) {
+      const ids = Array.isArray(body.canceledSubscriptionIds)
+        ? body.canceledSubscriptionIds.filter((v): v is string => typeof v === "string")
+        : [];
+      return { status: "ok", canceledSubscriptionIds: ids };
+    }
     console.warn(`[account-deletion] stripe close failed (status ${res.status})`);
-    return "failed";
+    return { status: "failed" };
   } catch (err) {
     console.warn(
       `[account-deletion] stripe close threw (${err instanceof Error ? err.name : "unknown"})`,
     );
-    return "failed";
+    return { status: "failed" };
   }
 }
 

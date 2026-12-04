@@ -21,6 +21,11 @@ export const metadata: Metadata = {
 // 課金状態はアクセスのたびに Stripe を読み直す
 export const dynamic = "force-dynamic";
 
+// 削除の server action もこのページの関数で動く。確認（Stripe・上限10秒）＋事前確認（Sanity の dryRun 等）＋
+// Stripe の後始末（上限30秒）＋削除（DB・Sanity・Storage・auth）の合計に余裕を持たせる。
+// 途中で打ち切られると、即時解約だけ済んで削除が終わらないことがある（もう一度押せば続きから消える）
+export const maxDuration = 120;
+
 const sectionTitle = "font-noto-sans-jp font-bold text-xl text-text-primary mb-3";
 
 export default async function DeleteAccountPage() {

@@ -61,7 +61,7 @@ export interface StripeCloseLike extends StripeLike {
         cancellation_details: { comment: string };
       },
     ): Promise<{ status: string }>;
-    retrieve(id: string): Promise<{ status: string }>;
+    retrieve(id: string): Promise<{ status: string; cancel_at_period_end?: boolean | null }>;
   };
   checkout: {
     sessions: {
@@ -158,30 +158,58 @@ export async function checkStripeEligibility(
 }
 
 export type CloseStripeResult =
-  | { outcome: "done"; canceled: number; expiredCheckouts: number; customers: number }
-  | { outcome: "not_allowed"; reason: DeletionBlockReason };
+  | {
+      outcome: "done";
+      /** 今回即時解約した契約 */
+      canceledSubscriptionIds: string[];
+      expiredCheckouts: number;
+      customers: number;
+    }
+  | { outcome: "not_allowed"; reason: DeletionBlockReason }
+  /** 解約する契約があるのに、本人の同意（acceptForfeit: true）が届いていない */
+  | { outcome: "consent_required" }
+  /** 本人の顧客として集めた顧客が、DB で別の会員に紐づいている（他人の契約を解約しうる） */
+  | { outcome: "customer_conflict"; customers: number };
+
+export interface CloseStripeInput {
+  email: string | null | undefined;
+  dbCustomerIds: Iterable<string | null | undefined>;
+  /** 「残り期間が無くなり、返金されない」への本人の同意 */
+  acceptForfeit: boolean;
+  /** 渡した顧客IDのうち、DB で本人以外の会員に紐づいているもの */
+  customersOwnedByOthers(customerIds: string[]): Promise<string[]>;
+}
 
 /**
  * 削除の前の Stripe の後始末（rebono #219）。何度実行しても同じ結果になる。
  *
- * 1. 本人の顧客（collectCustomerIds）の全サブスクを読む
- * 2. 終わっていない契約があり、そのすべてが「解約予約済み（cancel_at_period_end=true）」でなければ、
- *    何もせず not_allowed（予約なしの active・past_due・unpaid・trialing など）
- * 3. 開いている Checkout セッションを失効させる（削除の後に支払われて、会員のいない契約ができるのを防ぐ）
- * 4. 解約予約済みの契約を即時解約する（日割りなし・請求書なし＝残り期間の返金なし）。すでに解約済みなら成功扱い
- * 5. 読み直して、終わっていない契約・開いている Checkout が残っていないことを確かめる。残っていれば例外
+ * 1. 本人の顧客（collectCustomerIds）を集め、どれかが DB で別の会員に紐づいていれば何もせず customer_conflict
+ *    （同じメールで別の会員の顧客を拾って解約するのを防ぐ。運営が確認する）
+ * 2. 全サブスクを読み、終わっていない契約があってそのすべてが「解約予約済み（cancel_at_period_end=true）」で
+ *    なければ、何もせず not_allowed（予約なしの active・past_due・unpaid・trialing など）
+ * 3. 解約する契約があるのに同意が無ければ、何もせず consent_required
+ * 4. 解約する契約を1件ずつ retrieve し直し、今も解約予約済みでなければ何もせず not_allowed
+ *    （読んだ後に予約が取り消された等）
+ * 5. 開いている Checkout セッションを失効させる（削除の後に支払われて、会員のいない契約ができるのを防ぐ）
+ * 6. 解約予約済みの契約を即時解約する（日割りなし・請求書なし＝残り期間の返金なし）。印
+ *    （cancellation_details.comment）を付け、Webhook が解約完了メールを送らないようにする。すでに解約済みなら成功扱い
+ * 7. 読み直して、終わっていない契約・開いている Checkout が残っていないことを確かめる。残っていれば例外
  *
  * 触るのは、1 で集めた本人の顧客に紐づくサブスク・セッションだけ。
  */
 export async function closeStripeForDeletion(
   stripe: StripeCloseLike,
-  email: string | null | undefined,
-  dbCustomerIds: Iterable<string | null | undefined>,
+  input: CloseStripeInput,
 ): Promise<CloseStripeResult> {
-  const customerIds = await collectCustomerIds(stripe, email, dbCustomerIds);
+  const customerIds = await collectCustomerIds(stripe, input.email, input.dbCustomerIds);
+
+  // 1) 別の会員に紐づく顧客が混ざっていないか
+  const others = await input.customersOwnedByOthers([...customerIds]);
+  if (others.length > 0) return { outcome: "customer_conflict", customers: others.length };
+
+  // 2) 解約してよい契約だけが残っているか
   const subscriptions = await listSubscriptions(stripe, customerIds);
   const remaining = subscriptions.filter((s) => !isEndedSubscription(s));
-
   if (remaining.length > 0 && !canCancelForDeletion(remaining)) {
     const classified = classifyStripeSubscriptions(remaining);
     return {
@@ -190,7 +218,25 @@ export async function closeStripeForDeletion(
     };
   }
 
-  // 3) 開いている Checkout を失効させる
+  // 3) 同意
+  if (remaining.length > 0 && input.acceptForfeit !== true) return { outcome: "consent_required" };
+
+  // 4) 解約の直前に読み直す（何も変える前に、全部そろって解約予約済みかを確かめる）
+  const targets: string[] = [];
+  for (const sub of remaining) {
+    const fresh = await stripe.subscriptions.retrieve(sub.id);
+    if (isEndedSubscription(fresh)) continue;
+    if (!isCancelableForDeletion(fresh)) {
+      const classified = classifyStripeSubscriptions([fresh]);
+      return {
+        outcome: "not_allowed",
+        reason: classified.deletable ? "unpaid" : classified.reason,
+      };
+    }
+    targets.push(sub.id);
+  }
+
+  // 5) 開いている Checkout を失効させる
   let expiredCheckouts = 0;
   for (const customer of customerIds) {
     const open = await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 });
@@ -205,25 +251,25 @@ export async function closeStripeForDeletion(
     }
   }
 
-  // 4) 解約予約済みの契約を即時解約する
-  let canceled = 0;
-  for (const sub of remaining) {
-    if (!isCancelableForDeletion(sub)) continue; // 上で弾いているので来ない（念のため）
+  // 6) 即時解約
+  const canceledSubscriptionIds: string[] = [];
+  for (const id of targets) {
     try {
-      await stripe.subscriptions.cancel(sub.id, {
+      await stripe.subscriptions.cancel(id, {
         prorate: false,
         invoice_now: false,
         cancellation_details: { comment: ACCOUNT_DELETION_CANCEL_COMMENT },
       });
-      canceled++;
+      canceledSubscriptionIds.push(id);
     } catch {
       // すでに解約済み（resource_missing）などは、状態を読み直して判断する
-      const now = await stripe.subscriptions.retrieve(sub.id).catch(() => null);
+      const now = await stripe.subscriptions.retrieve(id).catch(() => null);
       if (!now || !isEndedSubscription(now)) throw new EligibilityCheckError("cancel_failed");
+      canceledSubscriptionIds.push(id);
     }
   }
 
-  // 5) 読み直して確かめる
+  // 7) 読み直して確かめる
   const after = await listSubscriptions(stripe, customerIds);
   if (after.some((s) => !isEndedSubscription(s))) {
     throw new EligibilityCheckError("subscriptions_remaining");
@@ -233,5 +279,17 @@ export async function closeStripeForDeletion(
     if (open.data.length > 0) throw new EligibilityCheckError("checkout_remaining");
   }
 
-  return { outcome: "done", canceled, expiredCheckouts, customers: customerIds.size };
+  return {
+    outcome: "done",
+    canceledSubscriptionIds,
+    expiredCheckouts,
+    customers: customerIds.size,
+  };
+}
+
+/** Stripe の customer.subscription.deleted が、削除のための即時解約によるものか（Webhook で使う） */
+export function isAccountDeletionCancellation(subscription: {
+  cancellation_details?: { comment?: string | null } | null;
+} | null | undefined): boolean {
+  return subscription?.cancellation_details?.comment === ACCOUNT_DELETION_CANCEL_COMMENT;
 }

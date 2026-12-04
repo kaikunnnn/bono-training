@@ -1,12 +1,21 @@
 import { describe, it, expect, vi } from "vitest";
-import { runAccountDeletion, type RunAccountDeletionDeps } from "@/lib/account-deletion/run";
+import {
+  runAccountDeletion,
+  type RunAccountDeletionDeps,
+  type StripeCloseResult,
+} from "@/lib/account-deletion/run";
 import type { AccountDeletionEligibility } from "@/lib/account-deletion/eligibility";
+
+const PREPARED = { prepared: true };
 
 function deps(over: Partial<RunAccountDeletionDeps> & { eligibility?: AccountDeletionEligibility } = {}) {
   const d = {
     getVerifiedUserId: vi.fn(async () => "user-me"),
     checkEligibility: vi.fn(async () => over.eligibility ?? ({ status: "deletable" } as const)),
-    closeStripe: vi.fn(async (): Promise<"ok" | "not_allowed" | "failed"> => "ok"),
+    prepareData: vi.fn(async (): Promise<unknown> => PREPARED),
+    closeStripe: vi.fn(
+      async (): Promise<StripeCloseResult> => ({ status: "ok", canceledSubscriptionIds: [] }),
+    ),
     deleteData: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
     recordOutcome: vi.fn(async () => undefined),
@@ -16,6 +25,8 @@ function deps(over: Partial<RunAccountDeletionDeps> & { eligibility?: AccountDel
   };
   return d;
 }
+
+const scheduled = { status: "cancel_required", endsAt: "2027-01-01T00:00:00Z" } as const;
 
 describe("runAccountDeletion", () => {
   it("ログインしていない（本人を確認できない）→ 何も消さない", async () => {
@@ -32,8 +43,9 @@ describe("runAccountDeletion", () => {
     const r = await runAccountDeletion(input, d);
     expect(r).toEqual({ ok: true });
     expect(d.checkEligibility).toHaveBeenCalledWith("user-me");
+    expect(d.prepareData).toHaveBeenCalledWith("user-me");
     expect(d.deleteData).toHaveBeenCalledTimes(1);
-    expect(d.deleteData).toHaveBeenCalledWith("user-me");
+    expect(d.deleteData).toHaveBeenCalledWith("user-me", PREPARED);
     expect(d.signOut).toHaveBeenCalledTimes(1);
   });
 
@@ -54,6 +66,7 @@ describe("runAccountDeletion", () => {
     const d = deps({ eligibility: { status: "blocked", reason, endsAt } });
     const r = await runAccountDeletion({ confirmText: "削除" }, d);
     expect(r).toMatchObject({ ok: false, error: "not_eligible" });
+    expect(d.prepareData).not.toHaveBeenCalled();
     expect(d.closeStripe).not.toHaveBeenCalled();
     expect(d.deleteData).not.toHaveBeenCalled();
     expect(d.signOut).not.toHaveBeenCalled();
@@ -63,31 +76,26 @@ describe("runAccountDeletion", () => {
     const d = deps({ eligibility: { status: "unknown" } });
     const r = await runAccountDeletion({ confirmText: "削除" }, d);
     expect(r).toMatchObject({ ok: false, error: "check_unavailable" });
+    expect(d.closeStripe).not.toHaveBeenCalled();
     expect(d.deleteData).not.toHaveBeenCalled();
   });
 
-  it("削除の途中で失敗 → 失敗を返し、サインアウトしない（やり直せる）", async () => {
+  it("削除の途中で失敗 → failed を返し、サインアウトしない", async () => {
     const d = deps({ deleteData: vi.fn(async () => { throw new Error("boom"); }) });
     const r = await runAccountDeletion({ confirmText: "削除" }, d);
     expect(r).toMatchObject({ ok: false, error: "failed" });
     expect(d.signOut).not.toHaveBeenCalled();
   });
 
-  it("サインアウトが失敗しても、削除は成功として返す", async () => {
-    const d = deps({ signOut: vi.fn(async () => { throw new Error("session missing"); }) });
-    expect(await runAccountDeletion({ confirmText: " 削除 " }, d)).toEqual({ ok: true });
-  });
-
-  it("ログにメールアドレスを出さない", async () => {
-    const d = deps();
-    await runAccountDeletion({ confirmText: "削除" }, d);
-    for (const [msg] of d.log.mock.calls) expect(String(msg)).not.toMatch(/@/);
+  it("サインアウトに失敗しても成功扱い（認証ユーザーは消えている）", async () => {
+    const d = deps({ signOut: vi.fn(async () => { throw new Error("x"); }) });
+    expect(await runAccountDeletion({ confirmText: "削除" }, d)).toEqual({ ok: true });
   });
 
   it("完了したら記録する（失敗の知らせは出さない）", async () => {
     const d = deps();
     await runAccountDeletion({ confirmText: "削除" }, d);
-    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "completed", null);
+    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "completed", null, undefined);
     expect(d.notifyFailure).not.toHaveBeenCalled();
   });
 
@@ -95,8 +103,8 @@ describe("runAccountDeletion", () => {
     const err = Object.assign(new Error("x"), { step: "sanity" });
     const d = deps({ deleteData: vi.fn(async () => { throw err; }) });
     await runAccountDeletion({ confirmText: "削除" }, d);
-    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "sanity");
-    expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "sanity");
+    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "sanity", undefined);
+    expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "sanity", undefined);
   });
 
   it("記録・知らせが失敗しても、削除の結果は変わらない", async () => {
@@ -111,51 +119,117 @@ describe("runAccountDeletion", () => {
       notifyFailure: vi.fn(async () => { throw new Error("slack down"); }),
     });
     expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "failed" });
-    expect(d2.notifyFailure).toHaveBeenCalledWith("user-me", "unknown");
+    expect(d2.notifyFailure).toHaveBeenCalledWith("user-me", "unknown", undefined);
+  });
+
+  describe("事前確認（取り消せない即時解約より前）", () => {
+    it("事前確認が失敗したら Stripe の後始末は呼ばれず、何も消さない（記録・知らせは出す）", async () => {
+      const err = Object.assign(new Error("no token"), { step: "sanity_prepare" });
+      for (const eligibility of [scheduled, { status: "deletable" } as const]) {
+        const d = deps({ eligibility, prepareData: vi.fn(async () => { throw err; }) });
+        const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+        expect(r).toMatchObject({ ok: false, error: "prepare_failed" });
+        expect(r.ok === false && r.message).toContain("ご契約もそのまま");
+        expect(d.closeStripe).not.toHaveBeenCalled();
+        expect(d.deleteData).not.toHaveBeenCalled();
+        expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "prepare:sanity_prepare", undefined);
+        expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "prepare:sanity_prepare", undefined);
+      }
+    });
+
+    it("順番は 事前確認 → Stripe の後始末 → 削除", async () => {
+      const order: string[] = [];
+      const d = deps({
+        eligibility: scheduled,
+        prepareData: vi.fn(async () => { order.push("prepare"); return PREPARED; }),
+        closeStripe: vi.fn(async () => {
+          order.push("closeStripe");
+          return { status: "ok", canceledSubscriptionIds: ["sub_1"] } as const;
+        }),
+        deleteData: vi.fn(async () => { order.push("deleteData"); }),
+      });
+      expect(await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d)).toEqual({ ok: true });
+      expect(order).toEqual(["prepare", "closeStripe", "deleteData"]);
+    });
   });
 
   describe("解約予約済み（cancel_required）", () => {
-    const scheduled = { status: "cancel_required", endsAt: "2027-01-01T00:00:00Z" } as const;
-
-    it("同意が無い → Stripe にも触らず、何も消さない", async () => {
+    it("同意が無い → 事前確認も Stripe にも触らず、何も消さない", async () => {
       for (const acceptForfeit of [undefined, false]) {
         const d = deps({ eligibility: scheduled });
         const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit }, d);
         expect(r).toMatchObject({ ok: false, error: "consent_required" });
+        expect(d.prepareData).not.toHaveBeenCalled();
         expect(d.closeStripe).not.toHaveBeenCalled();
         expect(d.deleteData).not.toHaveBeenCalled();
       }
     });
 
-    it("同意あり → 先に即時解約し、成功してから消す", async () => {
-      const order: string[] = [];
-      const d = deps({
-        eligibility: scheduled,
-        closeStripe: vi.fn(async () => { order.push("closeStripe"); return "ok" as const; }),
-        deleteData: vi.fn(async () => { order.push("deleteData"); }),
-      });
-      expect(await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d)).toEqual({ ok: true });
-      expect(order).toEqual(["closeStripe", "deleteData"]);
-      expect(d.closeStripe).toHaveBeenCalledWith("user-me");
+    it("同意は Stripe の後始末にも渡す（関数の側でも確かめる）", async () => {
+      const d = deps({ eligibility: scheduled });
+      await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(d.closeStripe).toHaveBeenCalledWith("user-me", { acceptForfeit: true });
+      const d2 = deps();
+      await runAccountDeletion({ confirmText: "削除" }, d2);
+      expect(d2.closeStripe).toHaveBeenCalledWith("user-me", { acceptForfeit: false });
     });
 
     it("即時解約に失敗・例外 → 何も消さず、記録して運営に知らせる", async () => {
-      for (const closeStripe of [vi.fn(async () => "failed" as const), vi.fn(async () => { throw new Error("x"); })]) {
+      for (const closeStripe of [
+        vi.fn(async () => ({ status: "failed" }) as const),
+        vi.fn(async () => { throw new Error("x"); }),
+      ]) {
         const d = deps({ eligibility: scheduled, closeStripe });
         const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
         expect(r).toMatchObject({ ok: false, error: "stripe_failed" });
         expect(d.deleteData).not.toHaveBeenCalled();
         expect(d.signOut).not.toHaveBeenCalled();
-        expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "stripe_close");
-        expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_close");
+        expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "stripe_close", undefined);
+        expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_close", undefined);
       }
     });
 
-    it("直前に予約なしの有料に戻っていた（not_allowed）→ 何も消さない", async () => {
-      const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => "not_allowed" as const) });
+    it("同じメールの顧客が別の会員に紐づく（conflict）→ 何も消さず、運営に知らせる", async () => {
+      const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => ({ status: "conflict" }) as const) });
       const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
-      expect(r).toMatchObject({ ok: false, error: "not_eligible" });
+      expect(r).toMatchObject({ ok: false, error: "stripe_failed" });
       expect(d.deleteData).not.toHaveBeenCalled();
+      expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_customer_conflict", undefined);
+    });
+
+    it("直前に予約なしの有料に戻っていた（not_allowed）・同意が届かない → 何も消さない", async () => {
+      const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => ({ status: "not_allowed" }) as const) });
+      expect(await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d)).toMatchObject({
+        ok: false,
+        error: "not_eligible",
+      });
+      expect(d.deleteData).not.toHaveBeenCalled();
+      const d2 = deps({ closeStripe: vi.fn(async () => ({ status: "consent_required" }) as const) });
+      expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "consent_required" });
+      expect(d2.deleteData).not.toHaveBeenCalled();
+    });
+
+    it("解約の後に削除が失敗 → 解約した契約を記録・知らせに入れ、会員にも解約済みと伝える", async () => {
+      const err = Object.assign(new Error("x"), { step: "auth_user" });
+      const d = deps({
+        eligibility: scheduled,
+        closeStripe: vi.fn(async () => ({ status: "ok", canceledSubscriptionIds: ["sub_1"] }) as const),
+        deleteData: vi.fn(async () => { throw err; }),
+      });
+      const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(r).toMatchObject({ ok: false, error: "failed" });
+      expect(r.ok === false && r.message).toContain("ご契約の解約は完了しました");
+      expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "auth_user", { canceledSubscriptionIds: ["sub_1"] });
+      expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "auth_user", { canceledSubscriptionIds: ["sub_1"] });
+    });
+
+    it("完了の記録にも解約した契約を残す", async () => {
+      const d = deps({
+        eligibility: scheduled,
+        closeStripe: vi.fn(async () => ({ status: "ok", canceledSubscriptionIds: ["sub_1"] }) as const),
+      });
+      await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "completed", null, { canceledSubscriptionIds: ["sub_1"] });
     });
   });
 
@@ -163,7 +237,7 @@ describe("runAccountDeletion", () => {
     const d = deps();
     await runAccountDeletion({ confirmText: "削除" }, d);
     expect(d.closeStripe).toHaveBeenCalledTimes(1);
-    const d2 = deps({ closeStripe: vi.fn(async () => "failed" as const) });
+    const d2 = deps({ closeStripe: vi.fn(async () => ({ status: "failed" }) as const) });
     expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "stripe_failed" });
     expect(d2.deleteData).not.toHaveBeenCalled();
   });

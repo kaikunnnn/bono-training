@@ -46,29 +46,42 @@ describe("requestStripeClose（削除の直前の Stripe の後始末）", () =>
     vi.unstubAllGlobals();
   });
 
-  it("200 {ok:true} だけを ok とし、本人のトークンで account-deletion-cancel を呼ぶ", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, canceled: 1, expiredCheckouts: 0 })));
+  it("200 {ok:true} だけを ok とし、本人のトークンと同意を account-deletion-cancel に送る", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, canceledSubscriptionIds: ["sub_1"], expiredCheckouts: 0 })),
+    );
     vi.stubGlobal("fetch", fetchMock);
-    expect(await requestStripeClose("token-abc")).toBe("ok");
+    expect(await requestStripeClose("token-abc", true)).toEqual({ status: "ok", canceledSubscriptionIds: ["sub_1"] });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:54321/functions/v1/account-deletion-cancel");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token-abc");
+    expect(JSON.parse(init.body as string)).toEqual({ acceptForfeit: true });
   });
 
-  it("409 not_allowed は not_allowed", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "not_allowed", reason: "active" }), { status: 409 })));
-    expect(await requestStripeClose("t")).toBe("not_allowed");
+  it("409 の種類を見分ける", async () => {
+    for (const [error, status] of [
+      ["not_allowed", "not_allowed"],
+      ["consent_required", "consent_required"],
+      ["customer_conflict", "conflict"],
+      ["whatever", "failed"],
+    ] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error }), { status: 409 })));
+      expect(await requestStripeClose("t", false)).toEqual({ status });
+    }
   });
 
-  it("500・404・通信エラー・形の違う 200・トークン無しは failed（＝何も消さない）", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
-    expect(await requestStripeClose("t")).toBe("failed");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })));
-    expect(await requestStripeClose("t")).toBe("failed");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: "yes" }))));
-    expect(await requestStripeClose("t")).toBe("failed");
+  it("500・403・404・通信エラー・形の違う 200・トークン無しは failed（＝何も消さない）", async () => {
+    for (const res of [
+      new Response("{}", { status: 500 }),
+      new Response(JSON.stringify({ error: "email_unconfirmed" }), { status: 403 }),
+      new Response("not found", { status: 404 }),
+      new Response(JSON.stringify({ ok: "yes" })),
+    ]) {
+      vi.stubGlobal("fetch", vi.fn(async () => res));
+      expect(await requestStripeClose("t", true)).toEqual({ status: "failed" });
+    }
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
-    expect(await requestStripeClose("t")).toBe("failed");
-    expect(await requestStripeClose(null)).toBe("failed");
+    expect(await requestStripeClose("t", true)).toEqual({ status: "failed" });
+    expect(await requestStripeClose(null, true)).toEqual({ status: "failed" });
   });
 });

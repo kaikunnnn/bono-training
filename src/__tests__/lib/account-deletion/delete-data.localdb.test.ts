@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 vi.mock("server-only", () => ({}));
 import { execFileSync } from "node:child_process";
 import { createClient } from "@supabase/supabase-js";
-import { deleteAccountData, EXPLICIT_DELETE_TABLES } from "@/lib/account-deletion/delete-data";
+import { deleteAccountData, EXPLICIT_DELETE_TABLES, prepareAccountDeletion } from "@/lib/account-deletion/delete-data";
 import { WITHDRAWN_USER_NAME } from "@/lib/account-deletion/eligibility";
 
 const URL = process.env.ACCOUNT_DELETION_LOCAL_DB_URL ?? "http://127.0.0.1:54321";
@@ -87,6 +87,26 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
       .map(([table]) => table.replace(/^public\./, ""))
       .filter((t) => !(EXPLICIT_DELETE_TABLES as readonly string[]).includes(t));
     expect(offenders).toEqual([]);
+  });
+
+  it("事前確認: マイグレーションが当たっていれば通り、何も変えない", async () => {
+    const sanity = { prepare: vi.fn(async () => ({ commit: async () => undefined })) };
+    const prepared = await prepareAccountDeletion({ userId: target, email: null }, { admin, sanity });
+    expect(prepared.userId).toBe(target);
+    expect(psql(`select count(*) from auth.users where id = '${target}'`)[0][0]).toBe("1");
+    expect(psql(`select author_name from question_comments where user_id = '${target}'`)).toEqual([["名前"]]);
+  });
+
+  it("事前確認: マイグレーションの確認が通らない（関数が無い等）→ schema_check で止まり、Sanity にも触らない", async () => {
+    const sanity = { prepare: vi.fn(async () => ({ commit: async () => undefined })) };
+    const broken = new Proxy(admin, {
+      get(t, k, r) {
+        if (k === "rpc") return async () => ({ data: null, error: { code: "PGRST202", message: "not found" } });
+        return Reflect.get(t, k, r);
+      },
+    });
+    await expect(prepareAccountDeletion({ userId: target, email: null }, { admin: broken, sanity })).rejects.toThrow(/schema_check/);
+    expect(sanity.prepare).not.toHaveBeenCalled();
   });
 
   it("Sanity の下ごしらえで失敗 → 何も変えずに止まる（コメントもユーザーも元のまま）", async () => {

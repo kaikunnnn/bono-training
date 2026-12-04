@@ -9,9 +9,11 @@ import { DELETE_CONFIRM_TEXT, type AccountDeletionEligibility } from "./eligibil
  * 順番（rebono #219・2026-12-04 オーナー決定）:
  * 1. 本人確認 → 確認の文字 → 課金状態
  * 2. 解約予約済み（cancel_required）なら「残り期間が無くなり、返金されない」への同意が必要
- * 3. Stripe の後始末（解約予約済みの契約の即時解約・開いている Checkout の失効）。Edge Function が
+ * 3. 事前確認（何も変えない）: DB のマイグレーション・Sanity の dryRun・Storage の読み取り。
+ *    取り消せない Stripe の即時解約より前に済ませる。失敗したら、契約にもデータにも触れずに止める
+ * 4. Stripe の後始末（解約予約済みの契約の即時解約・開いている Checkout の失効）。Edge Function が
  *    Stripe を読み直して行う。成功を確かめられなければ、何も消さずに止める
- * 4. DB とアカウントを消す
+ * 5. DB とアカウントを消す。ここで失敗したら、契約を解約済みかどうかを記録・知らせ・会員向けの文言に出す
  */
 
 export type DeleteAccountResult =
@@ -24,26 +26,49 @@ export type DeleteAccountResult =
         | "consent_required"
         | "not_eligible"
         | "check_unavailable"
+        | "prepare_failed"
         | "stripe_failed"
         | "failed";
       message: string;
     };
 
+/**
+ * Stripe の後始末の結果
+ * - ok: 済んだ。canceledSubscriptionIds は今回即時解約した契約
+ * - not_allowed: 予約なしの有料などが残っていて、何もしなかった
+ * - consent_required: 解約する契約があるのに同意が届いていない。何もしなかった
+ * - conflict: 同じメールの顧客が別の会員に紐づいている。何もしなかった（運営が確認する）
+ * - failed: 失敗・確かめられない
+ */
+export type StripeCloseResult =
+  | { status: "ok"; canceledSubscriptionIds: string[] }
+  | { status: "not_allowed" | "consent_required" | "conflict" | "failed" };
+
+export interface DeletionEventDetails {
+  /** 削除のために即時解約した Stripe の契約ID */
+  canceledSubscriptionIds?: string[];
+}
+
 export interface RunAccountDeletionDeps {
   /** 認証サーバーに問い合わせて本人を確かめる（cookie のセッションを鵜呑みにしない） */
   getVerifiedUserId(): Promise<string | null>;
   checkEligibility(userId: string): Promise<AccountDeletionEligibility>;
-  /**
-   * 削除の直前の Stripe の後始末（account-deletion-cancel）。ok のときだけ DB とアカウントを消す。
-   * not_allowed: 予約なしの有料などが残っていて何もしなかった／failed: 失敗・確かめられない
-   */
-  closeStripe(userId: string): Promise<"ok" | "not_allowed" | "failed">;
-  deleteData(userId: string): Promise<void>;
+  /** 事前確認（何も変えない）。通らなければ例外（.step に手順名） */
+  prepareData(userId: string): Promise<unknown>;
+  /** 削除の直前の Stripe の後始末（account-deletion-cancel）。ok のときだけ DB とアカウントを消す */
+  closeStripe(userId: string, options: { acceptForfeit: boolean }): Promise<StripeCloseResult>;
+  /** prepared は prepareData の戻り値 */
+  deleteData(userId: string, prepared: unknown): Promise<void>;
   signOut(): Promise<void>;
-  /** 削除の記録（いつ・どの user_id・結果）。失敗しても結果は変えない */
-  recordOutcome?(userId: string, outcome: "completed" | "failed", failedStep: string | null): Promise<void>;
+  /** 削除の記録（いつ・どの user_id・結果・解約した契約）。失敗しても結果は変えない */
+  recordOutcome?(
+    userId: string,
+    outcome: "completed" | "failed",
+    failedStep: string | null,
+    details?: DeletionEventDetails,
+  ): Promise<void>;
   /** 失敗を運営に知らせる。失敗しても結果は変えない */
-  notifyFailure?(userId: string, failedStep: string): Promise<void>;
+  notifyFailure?(userId: string, failedStep: string, details?: DeletionEventDetails): Promise<void>;
   log?(message: string): void;
 }
 
@@ -70,6 +95,17 @@ export async function runAccountDeletion(
   deps: RunAccountDeletionDeps,
 ): Promise<DeleteAccountResult> {
   const log = deps.log ?? ((m: string) => console.log(m));
+  const acceptForfeit = input.acceptForfeit === true;
+
+  const fail = async (
+    userId: string,
+    step: string,
+    details: DeletionEventDetails | undefined,
+  ): Promise<void> => {
+    log(`[account-deletion] failed user=${userId} step=${step}`);
+    await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "failed", step, details)));
+    await quietly(deps.notifyFailure && (() => deps.notifyFailure!(userId, step, details)));
+  };
 
   const userId = await deps.getVerifiedUserId();
   if (!userId) {
@@ -96,13 +132,9 @@ export async function runAccountDeletion(
   }
   if (eligibility.status === "blocked") {
     log(`[account-deletion] blocked: ${eligibility.reason} user=${userId}`);
-    return {
-      ok: false,
-      error: "not_eligible",
-      message: NOT_ELIGIBLE_MESSAGE,
-    };
+    return { ok: false, error: "not_eligible", message: NOT_ELIGIBLE_MESSAGE };
   }
-  if (eligibility.status === "cancel_required" && input.acceptForfeit !== true) {
+  if (eligibility.status === "cancel_required" && !acceptForfeit) {
     return {
       ok: false,
       error: "consent_required",
@@ -110,46 +142,68 @@ export async function runAccountDeletion(
     };
   }
 
-  // Stripe の後始末。成功を確かめられたときだけ先へ進む（失敗したら何も消さない）
-  let stripeClose: "ok" | "not_allowed" | "failed";
+  // 事前確認（何も変えない）。取り消せない即時解約より前に済ませる
+  let prepared: unknown;
   try {
-    stripeClose = await deps.closeStripe(userId);
-  } catch {
-    stripeClose = "failed";
+    prepared = await deps.prepareData(userId);
+  } catch (err) {
+    await fail(userId, `prepare:${stepOf(err)}`, undefined);
+    return {
+      ok: false,
+      error: "prepare_failed",
+      message:
+        "削除の準備で問題が起きたため、削除していません（ご契約もそのままです）。時間をおいてもう一度お試しいただくか、お問い合わせください。",
+    };
   }
-  if (stripeClose === "not_allowed") {
+
+  // Stripe の後始末。成功を確かめられたときだけ先へ進む（失敗したら何も消さない）
+  let close: StripeCloseResult;
+  try {
+    close = await deps.closeStripe(userId, { acceptForfeit });
+  } catch {
+    close = { status: "failed" };
+  }
+  if (close.status === "not_allowed") {
     log(`[account-deletion] blocked at stripe close user=${userId}`);
     return { ok: false, error: "not_eligible", message: NOT_ELIGIBLE_MESSAGE };
   }
-  if (stripeClose !== "ok") {
-    log(`[account-deletion] failed user=${userId} step=stripe_close`);
-    await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "failed", "stripe_close")));
-    await quietly(deps.notifyFailure && (() => deps.notifyFailure!(userId, "stripe_close")));
+  if (close.status === "consent_required") {
+    return {
+      ok: false,
+      error: "consent_required",
+      message:
+        "ご契約の状態が変わりました。ページを開き直し、残りのご利用期間と返金についての確認にチェックを入れてください。",
+    };
+  }
+  if (close.status !== "ok") {
+    await fail(userId, close.status === "conflict" ? "stripe_customer_conflict" : "stripe_close", undefined);
     return {
       ok: false,
       error: "stripe_failed",
       message:
-        "ご契約の解約の処理を確かめられなかったため、アカウントは削除していません。時間をおいてもう一度お試しいただくか、お問い合わせください。",
+        "ご契約の確認・解約の処理を終えられなかったため、アカウントは削除していません。時間をおいてもう一度お試しいただくか、お問い合わせください。",
     };
   }
+  const canceled = close.canceledSubscriptionIds;
+  const details: DeletionEventDetails | undefined =
+    canceled.length > 0 ? { canceledSubscriptionIds: canceled } : undefined;
 
   try {
-    await deps.deleteData(userId);
+    await deps.deleteData(userId, prepared);
   } catch (err) {
-    const step = stepOf(err);
-    log(`[account-deletion] failed user=${userId} step=${step}`);
-    await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "failed", step)));
-    await quietly(deps.notifyFailure && (() => deps.notifyFailure!(userId, step)));
+    await fail(userId, stepOf(err), details);
     return {
       ok: false,
       error: "failed",
       message:
-        "削除の途中で問題が起きました。もう一度お試しいただくか、お問い合わせください（途中まで消えた情報は元に戻りません）。",
+        canceled.length > 0
+          ? "ご契約の解約は完了しました（これ以上の請求はありません）が、アカウントの削除の途中で問題が起きました。もう一度お試しいただくか、お問い合わせください（途中まで消えた情報は元に戻りません）。"
+          : "削除の途中で問題が起きました。もう一度お試しいただくか、お問い合わせください（途中まで消えた情報は元に戻りません）。",
     };
   }
 
   log(`[account-deletion] completed user=${userId}`);
-  await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "completed", null)));
+  await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "completed", null, details)));
   // 認証ユーザーは消えているので、サインアウトの失敗は無視して cookie だけ確実に消す
   try {
     await deps.signOut();

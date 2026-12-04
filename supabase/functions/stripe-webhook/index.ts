@@ -16,6 +16,7 @@ import {
   resolveAttributionPatch,
 } from "../_shared/purchase-attribution.ts";
 import { maskEmail } from "../_shared/log-redact.ts";
+import { isAccountDeletionCancellation } from "../_shared/account-deletion-check-core.ts";
 import {
   ensureSubscriptionRow,
   invoicePaidActivationPatch,
@@ -1112,6 +1113,12 @@ async function handleSubscriptionDeleted(stripe: any, supabase: any, subscriptio
     // ========================================
     // 📧 解約完了メール送信
     // ========================================
+    // アカウント削除のための即時解約（rebono #219）には送らない。文面の「解約日まではアクセスできます」が
+    // 事実と違い、会員はこの直後にアカウントごと消えるため。印は account-deletion-cancel が解約時に付ける
+    if (isAccountDeletionCancellation(subscription)) {
+      console.log(`⏭️ [LIVE環境] subscription.deleted: アカウント削除のための即時解約のため、解約メールは送りません (user ${userId})`);
+      return;
+    }
     try {
       const customer = await stripe.customers.retrieve(customerId);
       if (!customer.deleted && customer.email) {

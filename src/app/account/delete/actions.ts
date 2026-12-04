@@ -5,7 +5,11 @@ import { revalidatePath, revalidateTag } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkDeletionEligibility, requestStripeClose } from "@/lib/account-deletion/check";
-import { deleteAccountData } from "@/lib/account-deletion/delete-data";
+import {
+  deleteAccountData,
+  prepareAccountDeletion,
+  type PreparedAccountDeletion,
+} from "@/lib/account-deletion/delete-data";
 import { createSanityAnonymizer } from "@/lib/account-deletion/sanity";
 import { notifyDeletionFailure, recordDeletionEvent } from "@/lib/account-deletion/ops";
 import { runAccountDeletion, type DeleteAccountResult } from "@/lib/account-deletion/run";
@@ -39,18 +43,26 @@ export async function deleteAccount(
         return checkDeletionEligibility({ admin, userId, accessToken: await accessToken() });
       },
       // Edge Function がトークンの本人を確かめて、その人の Stripe だけを後始末する
-      async closeStripe() {
-        return requestStripeClose(await accessToken());
+      async closeStripe(_userId, { acceptForfeit }) {
+        return requestStripeClose(await accessToken(), acceptForfeit);
       },
-      async deleteData(userId) {
+      async prepareData(userId) {
         if (!admin) throw new Error("admin client is not configured");
-        await deleteAccountData(
+        return prepareAccountDeletion(
           { userId, email: verifiedEmail },
           { admin, sanity: createSanityAnonymizer() },
         );
       },
-      recordOutcome: (userId, outcome, failedStep) =>
-        recordDeletionEvent(admin, userId, outcome, failedStep),
+      async deleteData(userId, prepared) {
+        if (!admin) throw new Error("admin client is not configured");
+        await deleteAccountData(
+          { userId, email: verifiedEmail },
+          { admin, sanity: createSanityAnonymizer() },
+          prepared as PreparedAccountDeletion,
+        );
+      },
+      recordOutcome: (userId, outcome, failedStep, details) =>
+        recordDeletionEvent(admin, userId, outcome, failedStep, details),
       notifyFailure: notifyDeletionFailure,
       async signOut() {
         await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);

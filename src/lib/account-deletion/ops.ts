@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { DeletionEventDetails } from "./run";
 
 /**
  * アカウント削除の記録と、失敗時の運営への知らせ（rebono #219）。
@@ -16,23 +17,36 @@ export async function recordDeletionEvent(
   userId: string,
   outcome: "completed" | "failed",
   failedStep: string | null,
+  details?: DeletionEventDetails,
 ): Promise<void> {
   if (!admin) return;
-  const { error } = await admin
-    .from("account_deletion_events")
-    .insert({ user_id: userId, outcome, failed_step: failedStep });
+  const canceled = details?.canceledSubscriptionIds ?? [];
+  const { error } = await admin.from("account_deletion_events").insert({
+    user_id: userId,
+    outcome,
+    failed_step: failedStep,
+    stripe_canceled_subscription_ids: canceled.length > 0 ? canceled : null,
+  });
   if (error) console.warn(`[account-deletion] record failed (${error.code ?? ""})`);
 }
 
-export async function notifyDeletionFailure(userId: string, failedStep: string): Promise<void> {
+export async function notifyDeletionFailure(
+  userId: string,
+  failedStep: string,
+  details?: DeletionEventDetails,
+): Promise<void> {
   const webhookUrl = process.env.SLACK_OPS_WEBHOOK_URL;
   if (!webhookUrl) {
     console.warn("[account-deletion] SLACK_OPS_WEBHOOK_URL not configured, skipping ops alert");
     return;
   }
+  const canceled = details?.canceledSubscriptionIds ?? [];
   const text =
     `:warning: アカウント削除が途中で止まりました（手順: \`${failedStep}\`）\n` +
     `• user_id: \`${userId}\`\n` +
+    (canceled.length > 0
+      ? `• *Stripe の契約は即時解約済み*: ${canceled.map((id) => `\`${id}\``).join(", ")}（会員にもそう伝えています）\n`
+      : `• Stripe の契約: このときの即時解約は無し\n`) +
     `• 会員には「もう一度お試しください」と出ています。各手順はやり直せる作りです\n` +
     `• 記録: account_deletion_events。対応手順: rebono/issues/219_アカウント削除機能_設定画面.md`;
   try {
