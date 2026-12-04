@@ -3,7 +3,7 @@
 import { createClient, getCachedUser } from "@/lib/supabase/server";
 // 掲示板は投稿直後の即時反映が必要なため live クライアント（useCdn:false）を使う。
 // 他のコンテンツは既定の CDN クライアント（issue #163）。
-import { liveClient as getClient } from "@/lib/sanity";
+import { liveClient as getClient, client as getCdnClient } from "@/lib/sanity";
 import { revalidatePath } from "next/cache";
 import type { Question, QuestionCategory } from "@/types/sanity";
 import { adjustBoardUserStats } from "@/lib/questions/board-user-stats";
@@ -258,6 +258,108 @@ export async function getRelatedQuestions(params: {
   );
 
   return buildListItems(questions);
+}
+
+// ============================================
+// 一覧の「もっと見る」（過去スレッドのさかのぼり）
+// ============================================
+
+/** 「もっと見る」1回で読み込む件数の上限・既定値 */
+const OLDER_PAGE_MAX = 20;
+const OLDER_PAGE_DEFAULT = 10;
+/** 一覧の初回表示で出しているIDの数（6件）より十分大きい上限。改ざんされた巨大配列を弾く */
+const OLDER_EXCLUDE_MAX = 50;
+/** Sanity の _id として許す文字（英数・._-。drafts. 等も含む） */
+const SANITY_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+export interface OlderQuestionsCursor {
+  /** 直前に読み込んだ最後のスレッドの publishedAt（Sanity に保存された文字列そのまま） */
+  publishedAt: string;
+  /** 同じ publishedAt が並んだときの順序決め用 */
+  id: string;
+}
+
+export type OlderQuestionsResult =
+  | {
+      ok: true;
+      items: QuestionListItem[];
+      hasMore: boolean;
+      nextCursor: OlderQuestionsCursor | null;
+    }
+  | { ok: false; error: string };
+
+function sanitizeCursor(raw: unknown): OlderQuestionsCursor | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { publishedAt, id } = raw as Record<string, unknown>;
+  if (typeof publishedAt !== "string" || typeof id !== "string") return null;
+  if (publishedAt.length > 40 || Number.isNaN(Date.parse(publishedAt))) return null;
+  if (!SANITY_ID_PATTERN.test(id)) return null;
+  return { publishedAt, id };
+}
+
+/**
+ * 掲示板一覧の「もっと見る」用：初回表示に出したスレッド以外を、公開日の新しい順に
+ * カーソル方式で読み込む。
+ *
+ * - 初回表示（getQuestionList）は速度優先で「最新6件＋新着コメントで浮上」のまま変えない（#140/#153）。
+ *   ここではその6件を excludeIds で除き、残りを publishedAt desc, _id desc で順番に返す。
+ *   これで浮上ソートの候補プール（20件）より古いスレッドも含め、全スレッドにたどり着ける。
+ * - offset ではなくカーソル（最後に返した publishedAt と _id）で次を取るので、読み込みの合間に
+ *   新しい投稿が増えても重複・取りこぼしが起きない。
+ * - "use server" ファイルの export なのでクライアントから直接呼べる。引数は信用せず検証し、
+ *   値は GROQ パラメータで渡す。失敗は throw せず { ok: false } で返す。
+ */
+export async function getOlderQuestions(params?: {
+  excludeIds?: unknown;
+  cursor?: unknown;
+  limit?: unknown;
+}): Promise<OlderQuestionsResult> {
+  try {
+    const rawLimit = typeof params?.limit === "number" ? params.limit : OLDER_PAGE_DEFAULT;
+    const limit = Math.min(Math.max(Math.floor(rawLimit) || OLDER_PAGE_DEFAULT, 1), OLDER_PAGE_MAX);
+
+    const excludeIds = Array.isArray(params?.excludeIds)
+      ? params.excludeIds
+          .filter((id): id is string => typeof id === "string" && SANITY_ID_PATTERN.test(id))
+          .slice(0, OLDER_EXCLUDE_MAX)
+      : [];
+
+    const cursor = sanitizeCursor(params?.cursor);
+    const cursorFilter = cursor
+      ? `&& (publishedAt < $cursorAt || (publishedAt == $cursorAt && _id < $cursorId))`
+      : "";
+
+    // limit はクランプ済みの安全な整数。1件多く取って「まだ続きがあるか」を判定する
+    const query = `*[_type == "question"
+      && !(_id in $excludeIds)
+      ${cursorFilter}
+    ] | order(publishedAt desc, _id desc)[0...${limit + 1}]${QUESTION_CARD_PROJECTION}`;
+
+    // 「もっと見る」は押すたびに呼ばれ、Server Action 内の fetch キャッシュも当てにできないため、
+    // 即時反映が要らない過去分は CDN クライアントで読む（Sanity API 枠を消費しない。issue #163 と同じ方針）
+    const fetched = await traceServerStep("questions.older.cms", () =>
+      getCdnClient().fetch<Question[]>(
+        query,
+        {
+          excludeIds,
+          ...(cursor ? { cursorAt: cursor.publishedAt, cursorId: cursor.id } : {}),
+        },
+        { next: { revalidate: 60, tags: ["questions"] } },
+      ),
+    );
+
+    const hasMore = fetched.length > limit;
+    const page = fetched.slice(0, limit);
+    const items = await buildListItems(page);
+    const last = page[page.length - 1];
+    const nextCursor =
+      hasMore && last?.publishedAt ? { publishedAt: last.publishedAt, id: last._id } : null;
+
+    return { ok: true, items, hasMore: hasMore && nextCursor !== null, nextCursor };
+  } catch (error) {
+    console.error("[getOlderQuestions]", error);
+    return { ok: false, error: "スレッドを読み込めませんでした" };
+  }
 }
 
 /**

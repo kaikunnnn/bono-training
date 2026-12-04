@@ -4,6 +4,7 @@ import { getQuestionList } from "@/lib/services/questions";
 import { getCurrentUser, getSubscriptionStatus } from "@/lib/subscription";
 import { PostQuestionButton } from "@/components/questions/PostQuestionButton";
 import { QuestionCard } from "@/components/questions/QuestionCard";
+import { QuestionListLoadMore } from "@/components/questions/QuestionListLoadMore";
 import { BoardSeenRecorder } from "@/components/questions/BoardSeenRecorder";
 import { ActivityRecorder } from "@/components/analytics/ActivityRecorder";
 import { OG_DEFAULTS } from "@/lib/seo-metadata";
@@ -30,7 +31,10 @@ export const metadata = {
   },
 };
 
-/** 読み込み速度優先で最新6件のみ表示（新規コメントで浮上）。#140 */
+/**
+ * 初回は読み込み速度優先で最新6件のみ表示（新規コメントで浮上）。#140
+ * 7件目以降は「もっと見る」で公開日の新しい順に読み足す（QuestionListLoadMore）。
+ */
 const LIST_LIMIT = 6;
 
 const getQuestionsAccess = cache(async () =>
@@ -91,6 +95,14 @@ async function QuestionListContent() {
           showEngagement
         />
       ))}
+
+      {/* 初回が上限件数ちょうどなら続きがありうる。過去スレッドを全部さかのぼれるようにする */}
+      {items.length > 0 && (
+        <QuestionListLoadMore
+          initialIds={items.map((item) => item.question._id)}
+          initialHasMore={items.length >= LIST_LIMIT}
+        />
+      )}
 
       {items.length === 0 && (
         <Card className="rounded-2xl border border-border/60 bg-white">
