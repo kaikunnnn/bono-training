@@ -6,6 +6,7 @@ function deps(over: Partial<RunAccountDeletionDeps> & { eligibility?: AccountDel
   const d = {
     getVerifiedUserId: vi.fn(async () => "user-me"),
     checkEligibility: vi.fn(async () => over.eligibility ?? ({ status: "deletable" } as const)),
+    closeStripe: vi.fn(async (): Promise<"ok" | "not_allowed" | "failed"> => "ok"),
     deleteData: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
     recordOutcome: vi.fn(async () => undefined),
@@ -53,6 +54,7 @@ describe("runAccountDeletion", () => {
     const d = deps({ eligibility: { status: "blocked", reason, endsAt } });
     const r = await runAccountDeletion({ confirmText: "削除" }, d);
     expect(r).toMatchObject({ ok: false, error: "not_eligible" });
+    expect(d.closeStripe).not.toHaveBeenCalled();
     expect(d.deleteData).not.toHaveBeenCalled();
     expect(d.signOut).not.toHaveBeenCalled();
   });
@@ -110,5 +112,59 @@ describe("runAccountDeletion", () => {
     });
     expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "failed" });
     expect(d2.notifyFailure).toHaveBeenCalledWith("user-me", "unknown");
+  });
+
+  describe("解約予約済み（cancel_required）", () => {
+    const scheduled = { status: "cancel_required", endsAt: "2027-01-01T00:00:00Z" } as const;
+
+    it("同意が無い → Stripe にも触らず、何も消さない", async () => {
+      for (const acceptForfeit of [undefined, false]) {
+        const d = deps({ eligibility: scheduled });
+        const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit }, d);
+        expect(r).toMatchObject({ ok: false, error: "consent_required" });
+        expect(d.closeStripe).not.toHaveBeenCalled();
+        expect(d.deleteData).not.toHaveBeenCalled();
+      }
+    });
+
+    it("同意あり → 先に即時解約し、成功してから消す", async () => {
+      const order: string[] = [];
+      const d = deps({
+        eligibility: scheduled,
+        closeStripe: vi.fn(async () => { order.push("closeStripe"); return "ok" as const; }),
+        deleteData: vi.fn(async () => { order.push("deleteData"); }),
+      });
+      expect(await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d)).toEqual({ ok: true });
+      expect(order).toEqual(["closeStripe", "deleteData"]);
+      expect(d.closeStripe).toHaveBeenCalledWith("user-me");
+    });
+
+    it("即時解約に失敗・例外 → 何も消さず、記録して運営に知らせる", async () => {
+      for (const closeStripe of [vi.fn(async () => "failed" as const), vi.fn(async () => { throw new Error("x"); })]) {
+        const d = deps({ eligibility: scheduled, closeStripe });
+        const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+        expect(r).toMatchObject({ ok: false, error: "stripe_failed" });
+        expect(d.deleteData).not.toHaveBeenCalled();
+        expect(d.signOut).not.toHaveBeenCalled();
+        expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "stripe_close");
+        expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_close");
+      }
+    });
+
+    it("直前に予約なしの有料に戻っていた（not_allowed）→ 何も消さない", async () => {
+      const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => "not_allowed" as const) });
+      const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(r).toMatchObject({ ok: false, error: "not_eligible" });
+      expect(d.deleteData).not.toHaveBeenCalled();
+    });
+  });
+
+  it("契約の無い人も、消す前に Stripe の後始末（開いている Checkout の失効）を通す", async () => {
+    const d = deps();
+    await runAccountDeletion({ confirmText: "削除" }, d);
+    expect(d.closeStripe).toHaveBeenCalledTimes(1);
+    const d2 = deps({ closeStripe: vi.fn(async () => "failed" as const) });
+    expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "stripe_failed" });
+    expect(d2.deleteData).not.toHaveBeenCalled();
   });
 });

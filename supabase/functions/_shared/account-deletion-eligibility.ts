@@ -4,8 +4,9 @@
  * 【重要】
  * - 外部 import を持たない（deno test をオフラインで回し、サイト側の vitest からも読めるようにする）。
  * - 「終わっていない契約が1つでもあれば削除できない」。判定できない状態は呼び出し側で削除不可に倒す。
- * - 解約予約済み（期間末で終わる）の人も、期間が終わるまでは削除できない（2026-12-04 の方針。
- *   即時解約して削除する案は次の段階で検討する）。
+ * - 解約予約済み（cancel_at_period_end=true で期間が残っている）の契約だけが残っている人は、本人が
+ *   同意すれば、その契約を即時解約してから削除できる（2026-12-04 オーナー決定。残り期間の返金なし）。
+ *   判定は canCancelForDeletion。それ以外の状態（予約なしの active、past_due、unpaid、trialing など）は止める。
  */
 
 /** 判定に使う Stripe サブスクの最小の形 */
@@ -87,4 +88,23 @@ export function classifyStripeSubscriptions(
   }
 
   return { deletable: false, reason, endsAt };
+}
+
+/** 削除のために即時解約してよい契約: active で、期間末での解約を予約済み（cancel_at_period_end=true） */
+export function isCancelableForDeletion(sub: SubscriptionLike): boolean {
+  return sub.status === "active" && sub.cancel_at_period_end === true;
+}
+
+/**
+ * 残っている契約が1つ以上あり、そのすべてが「削除のために即時解約してよい契約」か。
+ * 指定日での解約（cancel_at だけ）や、予約なしの契約が1つでも混ざれば false。
+ */
+export function canCancelForDeletion(subscriptions: SubscriptionLike[]): boolean {
+  const remaining = subscriptions.filter((s) => !ENDED_STATUSES.has(s.status));
+  return remaining.length > 0 && remaining.every(isCancelableForDeletion);
+}
+
+/** 契約として終わっているか */
+export function isEndedSubscription(sub: SubscriptionLike): boolean {
+  return ENDED_STATUSES.has(sub.status);
 }

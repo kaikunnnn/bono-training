@@ -2,6 +2,9 @@
  * アカウント削除の可否（rebono #219）。純粋関数と型だけ。どこからでも import できる。
  *
  * 削除できるのは「Stripe に終わっていない契約が無い」かつ「DB でも有料が続いていない」ときだけ。
+ * 例外として、解約予約済み（cancel_at_period_end=true）の契約だけが残っている人は、本人が
+ * 「残り期間が無くなり、返金されない」ことに同意すれば、即時解約してから削除できる（cancel_required。
+ * 2026-12-04 オーナー決定）。
  * どちらかが確認できなければ unknown（＝削除しない）に倒す。
  * ここは課金ルール 04 の「3段階フォールバック」をあえて使わない: 推測の値で削除を通すと、
  * 契約が残ったまま会員だけ消える（請求は続く）事故になるため。
@@ -16,6 +19,8 @@ export type DeletionBlockReason =
 
 export type AccountDeletionEligibility =
   | { status: "deletable" }
+  /** 解約予約済み。同意のうえで即時解約してから削除できる。endsAt は本来の利用期間の終わり */
+  | { status: "cancel_required"; endsAt: string | null }
   | { status: "blocked"; reason: DeletionBlockReason; endsAt: string | null }
   | { status: "unknown" };
 
@@ -24,6 +29,8 @@ export interface StripeCheckResult {
   deletable: boolean;
   reason: "none" | DeletionBlockReason;
   endsAt: string | null;
+  /** 解約予約済みの契約だけが残っていて、即時解約すれば削除できる */
+  cancelable: boolean;
 }
 
 const BLOCK_REASONS: readonly string[] = [
@@ -41,10 +48,14 @@ export function parseStripeCheckResult(body: unknown): StripeCheckResult | null 
   if (typeof b.deletable !== "boolean") return null;
   const endsAt = typeof b.endsAt === "string" ? b.endsAt : null;
   if (b.deletable) {
-    return b.reason === "none" ? { deletable: true, reason: "none", endsAt: null } : null;
+    return b.reason === "none"
+      ? { deletable: true, reason: "none", endsAt: null, cancelable: false }
+      : null;
   }
   if (typeof b.reason !== "string" || !BLOCK_REASONS.includes(b.reason)) return null;
-  return { deletable: false, reason: b.reason as DeletionBlockReason, endsAt };
+  // cancelable は解約予約のときだけ意味を持つ。true 以外（古い関数で項目が無い等）は false に倒す
+  const cancelable = b.reason === "cancel_scheduled" && b.cancelable === true;
+  return { deletable: false, reason: b.reason as DeletionBlockReason, endsAt, cancelable };
 }
 
 /** DB の user_subscriptions の行（判定に使う列だけ） */
@@ -67,18 +78,22 @@ export function combineEligibility(
   if (!stripe || !dbRows) return { status: "unknown" };
 
   if (!stripe.deletable && stripe.reason !== "none") {
+    // 解約予約済みの契約だけが残っている。即時解約は削除の直前に Edge Function が Stripe を読み直して行う
+    // （DB は解約予約の反映が遅れていることがあるので、ここでは Stripe を正とする）
+    if (stripe.reason === "cancel_scheduled" && stripe.cancelable) {
+      return { status: "cancel_required", endsAt: stripe.endsAt };
+    }
     return { status: "blocked", reason: stripe.reason, endsAt: stripe.endsAt };
   }
 
-  // Stripe では終わっていても、DB が有料扱いのままなら止める（同期ズレのときは運営が確認する）
-  const activeRow = dbRows.find((r) => r.is_active === true);
+  // Stripe では終わっていても、DB が予約なしの有料のままなら止める（同期ズレのときは運営が確認する）。
+  // DB が「解約予約済み」のままなのは、即時解約の後に Webhook の反映が遅れているだけなので止めない
+  // （削除の途中で失敗して、もう一度押したときなど）
+  const activeRow = dbRows.find(
+    (r) => r.is_active === true && !(r.cancel_at_period_end || r.cancel_at),
+  );
   if (activeRow) {
-    const scheduled = Boolean(activeRow.cancel_at_period_end || activeRow.cancel_at);
-    return {
-      status: "blocked",
-      reason: scheduled ? "cancel_scheduled" : "active",
-      endsAt: scheduled ? (activeRow.cancel_at ?? activeRow.current_period_end) : null,
-    };
+    return { status: "blocked", reason: "active", endsAt: null };
   }
 
   return { status: "deletable" };

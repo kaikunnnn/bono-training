@@ -4,6 +4,7 @@
 import { useState, useTransition } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SettingsCard } from "@/components/common/SettingsPageLayout";
@@ -105,7 +106,7 @@ export function DeleteAccountPanel({ eligibility }: { eligibility: AccountDeleti
         ) : (
           <>
             <p className={`${bodyText} mb-4`}>
-              先にプランを解約してください。解約後、ご利用期間が終わると削除できるようになります。
+              先にプランを解約してください。解約のお手続きが済むと、このページから削除できます（残りのご利用期間は無くなり、返金はありません）。
             </p>
             <PortalButton />
           </>
@@ -117,22 +118,32 @@ export function DeleteAccountPanel({ eligibility }: { eligibility: AccountDeleti
     );
   }
 
+  if (eligibility.status === "cancel_required") {
+    return <DeleteAccountForm forfeit={{ endsAt: formatDate(eligibility.endsAt) }} />;
+  }
+
   return <DeleteAccountForm />;
 }
 
-function DeleteAccountForm() {
+/**
+ * forfeit: 解約予約済みの人。削除するとプランをその場で解約し、残りの期間は無くなる（返金なし）。
+ * 同意のチェックを入れないと削除ボタンを押せない（サーバー側でも同意を確かめる）
+ */
+function DeleteAccountForm({ forfeit }: { forfeit?: { endsAt: string | null } }) {
   const [confirmText, setConfirmText] = useState("");
+  const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const matched = confirmText.trim() === DELETE_CONFIRM_TEXT;
+  const canSubmit = matched && (!forfeit || agreed);
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!matched || pending) return;
+    if (!canSubmit || pending) return;
     setError(null);
     startTransition(async () => {
       try {
-        const result = await deleteAccount(confirmText);
+        const result = await deleteAccount(confirmText, Boolean(forfeit) && agreed);
         if (result.ok) {
           // 画面に残ったログイン中の情報（ヘッダー等）を捨てるため、router.push ではなくページごと読み直す
           // eslint-disable-next-line @next/next/no-location-assign-relative-destination
@@ -149,7 +160,35 @@ function DeleteAccountForm() {
   return (
     <SettingsCard>
       <h2 className={sectionTitle}>アカウントを削除する</h2>
+      {forfeit && (
+        <div className="mb-6 rounded-lg border border-destructive/40 p-4 space-y-2">
+          <p className="font-noto-sans-jp text-sm font-bold text-destructive">
+            {forfeit.endsAt
+              ? `ご利用期間が${forfeit.endsAt}まで残っています`
+              : "ご利用期間が残っています"}
+          </p>
+          <p className={bodyText}>
+            アカウントを削除すると、ご契約中のプランはその場で解約され、
+            {forfeit.endsAt ? `${forfeit.endsAt}までの` : ""}
+            残りの期間は使えなくなります。残りの期間分の返金はありません。
+          </p>
+        </div>
+      )}
       <form onSubmit={onSubmit} className="space-y-4">
+        {forfeit && (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="delete-forfeit"
+              checked={agreed}
+              onCheckedChange={(v) => setAgreed(v === true)}
+              disabled={pending}
+              className="mt-0.5"
+            />
+            <Label htmlFor="delete-forfeit" className={`${bodyText} leading-relaxed`}>
+              残りのご利用期間が無くなり、返金されないことを理解しました
+            </Label>
+          </div>
+        )}
         <div className="space-y-2">
           <Label htmlFor="delete-confirm" className={bodyText}>
             確認のため「{DELETE_CONFIRM_TEXT}」と入力してください
@@ -168,7 +207,7 @@ function DeleteAccountForm() {
             {error}
           </p>
         )}
-        <Button type="submit" variant="destructive" disabled={!matched || pending}>
+        <Button type="submit" variant="destructive" disabled={!canSubmit || pending}>
           {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
           アカウントを削除する
         </Button>

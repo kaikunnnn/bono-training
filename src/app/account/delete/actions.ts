@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { checkDeletionEligibility } from "@/lib/account-deletion/check";
+import { checkDeletionEligibility, requestStripeClose } from "@/lib/account-deletion/check";
 import { deleteAccountData } from "@/lib/account-deletion/delete-data";
 import { createSanityAnonymizer } from "@/lib/account-deletion/sanity";
 import { notifyDeletionFailure, recordDeletionEvent } from "@/lib/account-deletion/ops";
@@ -12,15 +12,21 @@ import { runAccountDeletion, type DeleteAccountResult } from "@/lib/account-dele
 
 /**
  * アカウント削除（rebono #219）。ログイン中の本人だけを消す。引数に user_id は取らない。
+ * acceptForfeit: 解約予約済みの人が「残り期間が無くなり、返金されない」ことに同意したか
  */
-export async function deleteAccount(confirmText: string): Promise<DeleteAccountResult> {
+export async function deleteAccount(
+  confirmText: string,
+  acceptForfeit = false,
+): Promise<DeleteAccountResult> {
   const supabase = await createClient();
   const admin = createAdminClient();
   // 認証サーバーで確かめた本人（getVerifiedUserId で入る）。メールはログに出さない
   let verifiedEmail: string | null = null;
 
+  const accessToken = async () => (await supabase.auth.getSession()).data.session?.access_token ?? null;
+
   const result = await runAccountDeletion(
-    { confirmText },
+    { confirmText, acceptForfeit: acceptForfeit === true },
     {
       async getVerifiedUserId() {
         // getUser は認証サーバーへ問い合わせる（cookie の中身をそのまま信じない）
@@ -30,12 +36,11 @@ export async function deleteAccount(confirmText: string): Promise<DeleteAccountR
         return data.user.id;
       },
       async checkEligibility(userId) {
-        const { data } = await supabase.auth.getSession();
-        return checkDeletionEligibility({
-          admin,
-          userId,
-          accessToken: data.session?.access_token ?? null,
-        });
+        return checkDeletionEligibility({ admin, userId, accessToken: await accessToken() });
+      },
+      // Edge Function がトークンの本人を確かめて、その人の Stripe だけを後始末する
+      async closeStripe() {
+        return requestStripeClose(await accessToken());
       },
       async deleteData(userId) {
         if (!admin) throw new Error("admin client is not configured");

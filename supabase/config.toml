@@ -61,3 +61,7 @@ verify_jwt = true
 # アカウント削除前の契約確認（rebono #219）。ログイン中の本人専用・Stripe を読むため JWT検証を有効化。
 [functions.account-deletion-check]
 verify_jwt = true
+
+# アカウント削除の直前の Stripe の後始末（解約予約済みの契約の即時解約・Checkout の失効。rebono #219）。ログイン中の本人専用。
+[functions.account-deletion-cancel]
+verify_jwt = true
