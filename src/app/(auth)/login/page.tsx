@@ -13,6 +13,7 @@ import { Mail, Lock, LogIn, AlertCircle, AlertTriangle, Send, KeyRound } from "l
 import { useToast } from "@/hooks/use-toast";
 import { createClient } from "@/lib/supabase/client";
 import { signIn, resetPassword, verifyEmailOtp, checkMigratedUser } from "../actions";
+import { EmailConfirmPending } from "@/components/auth/EmailConfirmPending";
 
 type TabId = "login" | "first-time";
 
@@ -39,6 +40,8 @@ function LoginForm() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [firstTimeError, setFirstTimeError] = useState<string | null>(null);
   const [isMigratedUser, setIsMigratedUser] = useState(false);
+  // メールアドレスの確認がまだのままログインしようとした時のアドレス（確認メールの案内に切り替える）
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
 
   // URLクエリで「はじめての方」タブを指定できるようにする
   useEffect(() => {
@@ -134,7 +137,9 @@ function LoginForm() {
 
       const result = await signIn(formData);
 
-      if (result?.error) {
+      if (result?.emailNotConfirmed) {
+        setUnconfirmedEmail(email);
+      } else if (result?.error) {
         if (result.error.includes("メールアドレスまたはパスワードが正しくありません")) {
           // ログイン失敗時、移行ユーザーかどうかをチェック
           const { exists, isMigrated } = await checkMigratedUser(email);
@@ -170,7 +175,27 @@ function LoginForm() {
           <AlertCircle className="h-4 w-4 text-orange-600" />
           <AlertTitle className="text-orange-800">リンクの有効期限が切れています</AlertTitle>
           <AlertDescription className="text-orange-700">
-            メールのリンクは1度しか使用できません。「はじめての方」タブからメールアドレスを入力して、新しいリンクを送信してください。
+            メールのリンクは1度しか使用できません。新規登録の確認メールだった方は、登録したメールアドレスとパスワードでログインしてください。以前からのBONO会員の方は「はじめての方」タブからメールアドレスを入力して、新しいコードを送信してください。
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {urlError === "password_reset_needed" && (
+        <Alert className="mb-4">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>パスワードの設定が必要です</AlertTitle>
+          <AlertDescription>
+            メールアドレスの確認はできました。安全のため、「パスワードを忘れた方」から新しいパスワードを設定してください。
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {(urlError === "verification_failed" || urlError === "invalid_token") && (
+        <Alert className="mb-4">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>メールのリンクを確かめられませんでした</AlertTitle>
+          <AlertDescription>
+            リンクの有効期限が切れたか、すでに使われています。確認が済んでいる場合は、そのままログインしてください。確認がまだの場合は、ログインすると確認メールを送り直せます。
           </AlertDescription>
         </Alert>
       )}
@@ -184,8 +209,22 @@ function LoginForm() {
         onTabChange={(id) => setActiveTab(id as TabId)}
       />
 
+      {/* 設定済みタブ: メールアドレスの確認がまだの人には、確認メールの案内を出す */}
+      {activeTab === "login" && unconfirmedEmail && (
+        <EmailConfirmPending
+          email={unconfirmedEmail}
+          redirectTo={redirectTo}
+          password={password}
+          initialState="unsent"
+          onChangeEmail={() => {
+            setUnconfirmedEmail(null);
+            setPassword("");
+          }}
+        />
+      )}
+
       {/* 設定済みタブ */}
-      {activeTab === "login" && (
+      {activeTab === "login" && !unconfirmedEmail && (
         <Card className="mt-4 rounded-3xl">
           <form onSubmit={handleSignIn}>
             <CardContent className="pt-6 space-y-4">

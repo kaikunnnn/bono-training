@@ -13,6 +13,7 @@ import { Mail, Lock, UserPlus, AlertCircle } from "lucide-react";
 import { RegistrationFlowGuide } from "@/components/auth/RegistrationFlowGuide";
 import { PasswordRequirements } from "@/components/auth/PasswordRequirements";
 import { SignupPlanSummary } from "@/components/auth/SignupPlanSummary";
+import { EmailConfirmPending } from "@/components/auth/EmailConfirmPending";
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MIN_LENGTH_LABEL,
@@ -54,6 +55,8 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // メール確認が要る設定で登録できた時、確認を待っているアドレス（確認メールを送りました画面を出す）
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   // 登録の試行番号（#378）: 失敗と成功をつなぐための乱数。開くたびに作り直す
   const attemptIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -113,8 +116,11 @@ export default function SignupPage() {
       if (result?.error) {
         setError(result.error);
         trackSignupError("server", hasPlan);
+      } else if (result?.needsEmailConfirmation) {
+        // 確認メールを送った。確認が済むまではログインしていない
+        setPendingEmail(email);
       }
-      // 成功時は signUp 内で redirect される
+      // その場でログインできた時は signUp 内で redirect される
     } catch (err) {
       // redirect 等の Next.js 内部の制御はそのまま流す
       if (isNextInternalError(err)) throw err;
@@ -151,8 +157,24 @@ export default function SignupPage() {
         />
       )}
 
+      {/* 確認メールを送ったあと: メールのボタン or 確認コードで確認を済ませる */}
+      {activeTab === "new" && pendingEmail && (
+        <EmailConfirmPending
+          email={pendingEmail}
+          redirectTo={redirectTo}
+          password={password}
+          initialState="sent"
+          showExistingMemberHint
+          onChangeEmail={() => {
+            setPendingEmail(null);
+            setPassword("");
+            attemptIdRef.current = startSignupAttempt();
+          }}
+        />
+      )}
+
       {/* 新規登録タブ: メール/パスワードで直接登録 */}
-      {activeTab === "new" && (
+      {activeTab === "new" && !pendingEmail && (
         <Card className="mt-4 rounded-3xl">
           <form
             onSubmit={handleSignUp}

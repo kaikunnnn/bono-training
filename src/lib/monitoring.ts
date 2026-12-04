@@ -6,6 +6,10 @@ export type AuthEventType =
   // 登録ボタンを押したが、サーバーとの通信そのものが失敗した（ブラウザ側で検知）
   | "signup_request_failed"
   | "password_reset_failed"
+  // 登録の確認メールの送り直しに失敗した
+  | "signup_confirmation_resend_failed"
+  // メールの送信数の上限（over_email_send_rate_limit）に当たった。登録・再設定のメールが届かなくなる
+  | "email_rate_limited"
   | "otp_verification_failed"
   | "callback_failed"
   | "password_update_failed";
@@ -21,6 +25,8 @@ interface AuthErrorEvent {
 const CRITICAL_TYPES: AuthEventType[] = [
   "otp_verification_failed",
   "callback_failed",
+  // 上限に当たっている間は新規登録の確認メールが届かない＝登録が止まる。すぐ気づけるように通知する（#385）
+  "email_rate_limited",
 ];
 
 export async function reportAuthError(event: AuthErrorEvent): Promise<void> {

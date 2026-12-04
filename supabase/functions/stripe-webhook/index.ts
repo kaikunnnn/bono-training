@@ -27,6 +27,7 @@ import {
   type SubscriptionEventGuardDecision,
   type SubscriptionEventKind,
 } from "../_shared/subscription-event-guard.ts";
+import { isEmailConfirmed } from "../_shared/email-confirmed.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -403,7 +404,7 @@ async function findUserByStripeInfo(
 }
 
 /**
- * auth.users からメールアドレスでユーザーを検索するヘルパー関数
+ * auth.users からメールアドレスでユーザーを検索するヘルパー関数（メール確認済みのユーザーだけ返す）
  * listUsers は1ページ最大1000件しか返さないため、全ページを走査する
  * （ユーザー数が1000人を超えると1ページ目だけでは見つからない）
  */
@@ -420,6 +421,11 @@ async function findAuthUserIdByEmail(supabase: any, email: string): Promise<stri
     const users = data?.users ?? [];
     const found = users.find((u: any) => (u.email || "").toLowerCase() === target);
     if (found) {
+      // メールの確認が済んでいないアカウントには、メールで名寄せした契約を紐づけない（#385）
+      if (!isEmailConfirmed(found)) {
+        console.warn(`⚠️ [LIVE環境] メール名寄せ: 該当ユーザーはメール未確認のため紐づけない: ${found.id}`);
+        return null;
+      }
       return found.id;
     }
     if (users.length < perPage) {
