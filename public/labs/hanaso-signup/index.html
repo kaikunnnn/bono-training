@@ -26,8 +26,8 @@ input{font:inherit;color:inherit}
 p{margin:0}
 
 /* ===== ページ全体（端末の外側） ===== */
-.stage{min-height:100%;display:flex;align-items:flex-start;justify-content:center;gap:40px;padding:24px 16px}
-.side{width:240px;flex:none;padding-top:8px;font-family:"Hiragino Sans","Noto Sans JP",sans-serif}
+.stage{box-sizing:border-box;min-height:100%;display:flex;align-items:center;justify-content:center;gap:40px;padding:24px 16px}
+.side{width:240px;flex:none;padding-top:8px;max-height:calc(100dvh - 48px);overflow-y:auto;box-sizing:border-box;font-family:"Hiragino Sans","Noto Sans JP",sans-serif}
 .side h1{font-size:18px;margin:0 0 4px}
 .side .lead{font-size:13px;color:var(--sub);line-height:1.7;margin:0 0 16px}
 .side ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
