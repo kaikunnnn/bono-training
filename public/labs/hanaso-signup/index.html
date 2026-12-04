@@ -253,7 +253,7 @@ p{margin:0}
 @media (prefers-reduced-motion:reduce){ .sheet,.sheet-back{transition:none} }
 .sheet .grab{width:36px;height:5px;border-radius:3px;background:rgba(60,60,67,.3);margin:0 auto 12px}
 .sheet h3{margin:0 0 12px;font-size:17px;text-align:center}
-.sheet .langs{margin:0}
+.sheet .langs{margin:0;max-height:520px;overflow-y:auto;scrollbar-width:none}
 .toast{position:absolute;left:50%;top:116px;transform:translate(-50%,-10px);background:rgba(17,19,24,.88);color:#fff;font-size:13px;padding:10px 16px;border-radius:14px;z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;white-space:nowrap}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -401,8 +401,29 @@ p{margin:0}
       <div class="foot"><button class="btn btn-glass glass" type="button" id="toTop">最初の画面に戻る</button></div>
     </section>
 
+    <!-- 7.5 性別・住んでいる場所（02-4で「足りない」に入れた2つ。Figmaにはまだ無い） -->
+    <section class="screen" id="s-about" data-name="性別と住んでいる場所" data-step="3" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <div class="body">
+        <h2 class="h1">性別と、住んでいる場所</h2>
+        <p class="lead-p">合いそうな話し相手を紹介するのに使います。</p>
+        <div style="padding-top:24px">
+          <div class="sec-head"><span id="genderLabel">性別 <span class="req">必須</span></span></div>
+          <div class="langs" role="radiogroup" aria-labelledby="genderLabel" aria-describedby="genderHelp genderErr" id="genderList"></div>
+          <p class="help" id="genderHelp" style="margin-top:8px">同性の人とだけ話す設定にも使います。プロフィールに出すかは、あとで選べます。</p>
+          <p class="error" id="genderErr" role="alert"></p>
+        </div>
+        <div class="field" style="padding-top:20px">
+          <p class="label" id="countryLabel">住んでいる国・地域</p>
+          <button class="row-btn" type="button" id="countryBtn" aria-describedby="countryLabel countryHelp"><span id="countryVal">🇯🇵 日本</span><span class="r">変更<img src="/labs/hanaso-signup/assets/chevron.svg" width="14" height="14" alt="" style="transform:rotate(-90deg)"></span></button>
+          <p class="help" id="countryHelp">同じ国や近くに住む人を紹介しやすくなります。市区町村までは聞きません。</p>
+        </div>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" id="aboutNext">次へ</button></div>
+    </section>
+
     <!-- 8. プロフィール -->
-    <section class="screen" id="s-profile" data-name="プロフィール" data-step="3" hidden>
+    <section class="screen" id="s-profile" data-name="プロフィール" data-step="4" hidden>
       <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
       <form class="body" id="profileForm" novalidate>
         <h2 class="h1">プロフィールを作ろう</h2>
@@ -423,7 +444,7 @@ p{margin:0}
     </section>
 
     <!-- 9. 目的 -->
-    <section class="screen" id="s-purpose" data-name="目的" data-step="4" hidden>
+    <section class="screen" id="s-purpose" data-name="目的" data-step="5" hidden>
       <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
       <div class="body">
         <h2 class="h1">何のために学びますか？</h2>
@@ -436,7 +457,7 @@ p{margin:0}
     </section>
 
     <!-- 10. 興味 -->
-    <section class="screen" id="s-interest" data-name="興味のあること" data-step="5" hidden>
+    <section class="screen" id="s-interest" data-name="興味のあること" data-step="6" hidden>
       <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
       <div class="body">
         <h2 class="h1">興味のあることは？</h2>
@@ -501,6 +522,17 @@ p{margin:0}
     { id: 'es', flag: '🇪🇸', name: 'スペイン語' },
     { id: 'fr', flag: '🇫🇷', name: 'フランス語' },
   ];
+  const GENDERS = [{ id: 'f', name: '女性' }, { id: 'm', name: '男性' }, { id: 'x', name: 'その他' }];
+  const COUNTRIES = [
+    { id: 'jp', flag: '🇯🇵', name: '日本' },
+    { id: 'us', flag: '🇺🇸', name: 'アメリカ' },
+    { id: 'kr', flag: '🇰🇷', name: '韓国' },
+    { id: 'cn', flag: '🇨🇳', name: '中国' },
+    { id: 'tw', flag: '🇹🇼', name: '台湾' },
+    { id: 'gb', flag: '🇬🇧', name: 'イギリス' },
+    { id: 'es', flag: '🇪🇸', name: 'スペイン' },
+    { id: 'fr', flag: '🇫🇷', name: 'フランス' },
+  ];
   const PURPOSES = ['試験対策', '留学', '仕事', '旅行', '友だちづくり', '異文化交流'];
   const INTERESTS = ['映画', '音楽', '旅行', 'ゲーム', '料理', 'アニメ', 'スポーツ', 'ファッション', '読書', 'カフェ', '写真', 'ペット', 'アート', 'テクノロジー', 'K-POP'];
   const POSTS = [
@@ -514,11 +546,11 @@ p{margin:0}
   ];
 
   // ---------- 状態 ----------
-  const initial = () => ({ email: '', native: 'ja', learn: null, birth: null, nick: '', photo: null, purposes: new Set(), interests: new Set() });
+  const initial = () => ({ email: '', native: 'ja', learn: null, birth: null, gender: null, country: 'jp', nick: '', photo: null, purposes: new Set(), interests: new Set() });
   let st = initial();
 
   // ---------- 画面の移動 ----------
-  const ORDER = ['welcome', 'email', 'code', 'password', 'lang', 'birth', 'under18', 'profile', 'purpose', 'interest', 'start', 'home'];
+  const ORDER = ['welcome', 'email', 'code', 'password', 'lang', 'birth', 'under18', 'about', 'profile', 'purpose', 'interest', 'start', 'home'];
   const BRANCH = new Set(['under18']);
   let current = 'welcome';
   let history = [];
@@ -556,10 +588,11 @@ p{margin:0}
     updateMeter();
   }
 
-  // 進み具合のバー（5つ。今の段は入力が済むまで少しだけ、済んだら満タン）
+  // 進み具合のバー（6つ。今の段は少しだけ塗る）
   function stepOk(id) {
     if (id === 'lang') return !!st.learn;
     if (id === 'birth') return !!st.birth;
+    if (id === 'about') return !!st.gender;
     if (id === 'profile') return st.nick.trim().length > 0;
     if (id === 'purpose') return st.purposes.size > 0;
     if (id === 'interest') return st.interests.size > 0;
@@ -570,11 +603,11 @@ p{margin:0}
     const step = Number(sec.dataset.step || 0);
     const m = $('.meter', sec);
     if (!m) return;
-    if (!m.children.length) m.innerHTML = '<span><i></i></span>'.repeat(5);
+    if (!m.children.length) m.innerHTML = '<span><i></i></span>'.repeat(6);
     $$('span', m).forEach((s, i) => {
       s.className = i + 1 < step ? 'done' : i + 1 === step ? 'now' : '';
     });
-    m.setAttribute('aria-label', `登録の進み具合 5ステップ中${step}ステップ目`);
+    m.setAttribute('aria-label', `登録の進み具合 6ステップ中${step}ステップ目`);
   }
 
   function onEnter(id) {
@@ -663,7 +696,6 @@ p{margin:0}
     if (!st.learn) { const f = $('#learnList .lang'); if (f) f.tabIndex = 0; }
     const n = LANGS.find(l => l.id === st.native);
     $('#nativeVal').textContent = `${n.flag} ${n.name}`;
-    $('#nativeList').innerHTML = LANGS.map(l => langRow(l, l.id === st.native)).join('');
   }
   function radioKeys(container, pick) {
     container.addEventListener('keydown', e => {
@@ -684,13 +716,24 @@ p{margin:0}
   });
   // 母語のシート
   const sheet = $('#sheet'), sheetBack = $('#sheetBack');
-  function openSheet() { sheet.hidden = false; sheet.getBoundingClientRect(); sheet.classList.add('open'); sheetBack.classList.add('open'); setTimeout(() => $('#nativeList [aria-checked="true"]').focus(), 300); }
-  function closeSheet() { sheet.classList.remove('open'); sheetBack.classList.remove('open'); setTimeout(() => { sheet.hidden = true; }, 300); $('#nativeBtn').focus(); }
-  function pickNative(id) { st.native = id; renderLangs(); updateMeter(); }
-  $('#nativeBtn').addEventListener('click', openSheet);
+  let sheetMode = 'native';
+  function renderSheet() {
+    $('#sheetTitle').textContent = sheetMode === 'native' ? '母語を選ぶ' : '住んでいる国・地域を選ぶ';
+    const list = sheetMode === 'native' ? LANGS : COUNTRIES;
+    const cur = sheetMode === 'native' ? st.native : st.country;
+    $('#nativeList').innerHTML = list.map(l => langRow(l, l.id === cur)).join('');
+  }
+  function openSheet(mode) { sheetMode = mode; renderSheet(); sheet.hidden = false; sheet.getBoundingClientRect(); sheet.classList.add('open'); sheetBack.classList.add('open'); setTimeout(() => $('#nativeList [aria-checked="true"]').focus(), 300); }
+  function closeSheet() { sheet.classList.remove('open'); sheetBack.classList.remove('open'); setTimeout(() => { sheet.hidden = true; }, 300); $(sheetMode === 'native' ? '#nativeBtn' : '#countryBtn').focus(); }
+  function pickSheet(id) {
+    if (sheetMode === 'native') { st.native = id; renderLangs(); } else { st.country = id; renderAbout(); }
+    renderSheet(); updateMeter();
+  }
+  $('#nativeBtn').addEventListener('click', () => openSheet('native'));
+  $('#countryBtn').addEventListener('click', () => openSheet('country'));
   sheetBack.addEventListener('click', closeSheet);
-  $('#nativeList').addEventListener('click', e => { const b = e.target.closest('.lang'); if (b) { pickNative(b.dataset.id); setTimeout(closeSheet, 150); } });
-  radioKeys($('#nativeList'), pickNative);
+  $('#nativeList').addEventListener('click', e => { const b = e.target.closest('.lang'); if (b) { pickSheet(b.dataset.id); setTimeout(closeSheet, 150); } });
+  radioKeys($('#nativeList'), pickSheet);
   sheet.addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') closeSheet(); });
 
   // ---------- 生年月日（iOS のホイール） ----------
@@ -785,9 +828,24 @@ p{margin:0}
     if (!st.birth) { err($('#birthErr'), '生年月日を入力してください'); return; }
     openWheel(false);
     if (age(st.birth) < 18) { show('under18'); return; }
-    show('profile');
+    show('about');
   });
   $('#toTop').addEventListener('click', resetAll);
+
+  // ---------- 性別・住んでいる場所 ----------
+  function renderAbout() {
+    $('#genderList').innerHTML = GENDERS.map(g => langRow({ ...g, flag: '' }, g.id === st.gender)).join('').replaceAll('<span class="flag" aria-hidden="true"></span>', '');
+    if (!st.gender) $('#genderList .lang').tabIndex = 0;
+    const c = COUNTRIES.find(x => x.id === st.country);
+    $('#countryVal').textContent = `${c.flag} ${c.name}`;
+  }
+  function pickGender(id) { st.gender = id; renderAbout(); err($('#genderErr'), ''); updateMeter(); }
+  $('#genderList').addEventListener('click', e => { const b = e.target.closest('.lang'); if (b) { pickGender(b.dataset.id); $(`#genderList [data-id="${b.dataset.id}"]`).focus(); } });
+  radioKeys($('#genderList'), pickGender);
+  $('#aboutNext').addEventListener('click', () => {
+    if (!st.gender) { err($('#genderErr'), '性別を選んでください'); return; }
+    show('profile');
+  });
 
   // ---------- プロフィール ----------
   const nick = $('#nick');
@@ -872,13 +930,13 @@ p{margin:0}
     openWheel(false); st.birth = null; pick = { y: 2000, m: 1, d: 1 };
     $$('.error').forEach(e => err(e, ''));
     $$('.input').forEach(e => e.classList.remove('err'));
-    paintCode(); renderLangs(); renderChips();
+    paintCode(); renderLangs(); renderAbout(); renderChips();
     history = [];
     show('welcome', 'back', false);
   }
   $('#resetBtn').addEventListener('click', resetAll);
 
-  const names = { welcome: '登録方法を選ぶ', email: 'メールアドレス', code: '認証コード', password: 'パスワード', lang: '言語', birth: '生年月日', under18: '18歳未満のとき', profile: 'プロフィール', purpose: '目的', interest: '興味のあること', start: '準備中', home: 'ホーム' };
+  const names = { welcome: '登録方法を選ぶ', email: 'メールアドレス', code: '認証コード', password: 'パスワード', lang: '言語', birth: '生年月日', under18: '18歳未満のとき', about: '性別と住んでいる場所', profile: 'プロフィール', purpose: '目的', interest: '興味のあること', start: '準備中', home: 'ホーム' };
   $('#nav').innerHTML = ORDER.map((id, i) => `<li class="${BRANCH.has(id) ? 'branch' : ''}"><button type="button" data-id="${id}">${BRANCH.has(id) ? '└ ' : ''}${names[id]}</button></li>`).join('');
   $('#nav').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -896,7 +954,7 @@ p{margin:0}
   }
   addEventListener('resize', fit); fit();
 
-  renderLangs(); renderChips(); updateChrome();
+  renderLangs(); renderAbout(); renderChips(); updateChrome();
 })();
 </script>
 </body>
