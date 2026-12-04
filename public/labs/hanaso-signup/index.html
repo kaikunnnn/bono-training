@@ -12,6 +12,8 @@
   --ink:#111318; --sub:#5d6270; --muted:#9aa0ac; --ph:#969ba9; --hint:#6a7080;
   --bg:#f7f8fb; --fill:rgba(118,118,128,.12); --line:#dfe3e9; --meter:#e8e8ec;
   --danger:#c8372d;
+  --kb:#d1d4da;
+  --kb-bar:#f2f2f4;
   --page:#e9eaed;
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
   --glass-bg:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.28));
@@ -174,10 +176,14 @@ p{margin:0}
 .date-field .ph{color:var(--ph);font-size:13px}
 .date-field[aria-expanded="true"]{border-color:var(--teal);box-shadow:0 0 0 3px rgba(31,111,120,.14)}
 .date-field[aria-expanded="true"] .val{color:var(--teal)}
-.wheel-card{margin-top:8px;background:#fff;border-radius:14px;overflow:hidden;display:none}
-.wheel-card.open{display:block;animation:drop .25s ease}
-@keyframes drop{from{opacity:0;transform:translateY(-6px)}}
-@media (prefers-reduced-motion:reduce){ .wheel-card.open{animation:none} }
+.kb-picker{flex:none;height:0;overflow:hidden;background:var(--kb);transition:height .32s cubic-bezier(.32,.72,0,1)}
+.kb-picker.open{height:294px}
+.kb-bar{height:44px;display:flex;justify-content:flex-end;align-items:center;padding:0 8px;background:var(--kb-bar);border-top:.5px solid rgba(0,0,0,.16);border-bottom:.5px solid rgba(0,0,0,.08)}
+.kb-bar button{min-height:44px;padding:0 12px;font-size:17px;font-weight:600;color:var(--teal);letter-spacing:-.43px}
+#s-birth .foot{transition:padding .32s cubic-bezier(.32,.72,0,1)}
+#s-birth.kb-open .foot{padding-bottom:12px}
+.kb-picker .wheel .band{background:rgba(255,255,255,.55)}
+@media (prefers-reduced-motion:reduce){ .kb-picker,#s-birth .foot{transition:none} }
 .wheel{position:relative;height:216px;display:flex;justify-content:center;padding:0 12px}
 .wheel .band{position:absolute;left:10px;right:10px;top:92px;height:32px;border-radius:8px;background:var(--fill);pointer-events:none}
 .col{position:relative;height:216px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;perspective:600px;
@@ -383,13 +389,15 @@ p{margin:0}
         <div class="field" style="padding-top:24px">
           <p class="label" id="birthLabel">生年月日</p>
           <button class="date-field" type="button" id="dateField" aria-expanded="false" aria-controls="wheelCard" aria-describedby="birthLabel birthErr"><span class="ph" id="dateText">タップして入力</span></button>
-          <div class="wheel-card" id="wheelCard">
-            <div class="wheel" id="wheel"><div class="band"></div></div>
-          </div>
           <p class="error" id="birthErr" role="alert"></p>
         </div>
       </div>
       <div class="foot"><button class="btn btn-primary" type="button" id="birthNext">次へ</button></div>
+      <!-- iOS のように、キーボードの場所にホイールが出る（出るとボタンが押し上がる） -->
+      <div class="kb-picker" id="wheelCard" aria-label="生年月日を選ぶ">
+        <div class="kb-bar"><button type="button" id="wheelDone">完了</button></div>
+        <div class="wheel" id="wheel"><div class="band"></div></div>
+      </div>
     </section>
 
     <!-- 7. 登録できない（18歳未満） -->
@@ -830,6 +838,7 @@ p{margin:0}
   wheel.append(buildCol('y', years, v => v + '年'), buildCol('m', months, v => v + '月'), buildCol('d', Array.from({ length: 31 }, (_, i) => i + 1), v => v + '日'));
   function openWheel(open) {
     $('#wheelCard').classList.toggle('open', open);
+    $('#s-birth').classList.toggle('kb-open', open);
     $('#dateField').setAttribute('aria-expanded', String(open));
     if (open) {
       if (st.birth) pick = { ...st.birth };
@@ -838,7 +847,12 @@ p{margin:0}
       commitDate();
     }
   }
-  $('#dateField').addEventListener('click', () => openWheel($('#dateField').getAttribute('aria-expanded') !== 'true'));
+  $('#dateField').addEventListener('click', () => {
+    const open = $('#dateField').getAttribute('aria-expanded') !== 'true';
+    openWheel(open);
+    if (open) setTimeout(() => cols.y.focus({ preventScroll: true }), 50);
+  });
+  $('#wheelDone').addEventListener('click', () => { openWheel(false); $('#dateField').focus(); });
   function age(b) {
     let a = now.getFullYear() - b.y;
     if (now.getMonth() + 1 < b.m || (now.getMonth() + 1 === b.m && now.getDate() < b.d)) a--;
