@@ -3,7 +3,7 @@
 import { createClient, getCachedUser } from "@/lib/supabase/server";
 // 掲示板は投稿直後の即時反映が必要なため live クライアント（useCdn:false）を使う。
 // 他のコンテンツは既定の CDN クライアント（issue #163）。
-import { liveClient as getClient } from "@/lib/sanity";
+import { liveClient as getClient, client as getCdnClient } from "@/lib/sanity";
 import { revalidatePath } from "next/cache";
 import type { Question, QuestionCategory } from "@/types/sanity";
 import { adjustBoardUserStats } from "@/lib/questions/board-user-stats";
@@ -335,8 +335,10 @@ export async function getOlderQuestions(params?: {
       ${cursorFilter}
     ] | order(publishedAt desc, _id desc)[0...${limit + 1}]${QUESTION_CARD_PROJECTION}`;
 
+    // 「もっと見る」は押すたびに呼ばれ、Server Action 内の fetch キャッシュも当てにできないため、
+    // 即時反映が要らない過去分は CDN クライアントで読む（Sanity API 枠を消費しない。issue #163 と同じ方針）
     const fetched = await traceServerStep("questions.older.cms", () =>
-      getClient().fetch<Question[]>(
+      getCdnClient().fetch<Question[]>(
         query,
         {
           excludeIds,

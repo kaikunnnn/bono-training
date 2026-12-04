@@ -35,6 +35,7 @@ function deferred<T>() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
 });
 
 describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
@@ -118,5 +119,60 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
     });
     expect(screen.queryByRole("alert")).toBeNull();
     spy.mockRestore();
+  });
+
+  it("スレッドを開く前に保存し、戻ってきたら読み足した分とカーソルを復元する", async () => {
+    vi.mocked(getOlderQuestions)
+      .mockResolvedValueOnce({
+        ok: true,
+        items: [item("q-7")],
+        hasMore: true,
+        nextCursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+      })
+      .mockResolvedValueOnce({ ok: true, items: [item("q-8")], hasMore: false, nextCursor: null });
+
+    const first = render(
+      <div>
+        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore />
+      </div>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
+    const link = (await screen.findByText("スレッド q-7")).closest("a")!;
+    link.addEventListener("click", (event) => event.preventDefault());
+    fireEvent.click(link);
+    first.unmount();
+
+    // 戻ってきた（同じ初回表示で再マウント）
+    render(
+      <div>
+        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore />
+      </div>
+    );
+    await screen.findByText("スレッド q-7");
+    fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
+    await screen.findByText("スレッド q-8");
+    expect(vi.mocked(getOlderQuestions).mock.calls[1][0]).toMatchObject({
+      cursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+    });
+  });
+
+  it("初回表示が変わっていたら保存した状態は使わない", async () => {
+    window.sessionStorage.setItem(
+      "bono:questions:load-more:v1",
+      JSON.stringify({
+        key: "old-1",
+        savedAt: Date.now(),
+        items: [item("q-7")],
+        cursor: null,
+        hasMore: false,
+        scrollY: 0,
+      })
+    );
+    render(<QuestionListLoadMore initialIds={["new-1"]} initialHasMore />);
+    await waitFor(() =>
+      expect(window.sessionStorage.getItem("bono:questions:load-more:v1")).toBeNull()
+    );
+    expect(screen.queryByText("スレッド q-7")).toBeNull();
+    expect(screen.getByRole("button", { name: "もっと見る" })).not.toBeNull();
   });
 });

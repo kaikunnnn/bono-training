@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getOlderQuestions } from "./questions";
-import { getCachedUser } from "@/lib/supabase/server";
+import { createClient, getCachedUser } from "@/lib/supabase/server";
 
 const { fetchQuestions } = vi.hoisted(() => ({
   fetchQuestions: vi.fn(),
@@ -13,7 +13,8 @@ vi.mock("@/lib/supabase/server", () => ({
   getCachedUser: vi.fn(),
 }));
 vi.mock("@/lib/sanity", () => ({
-  liveClient: vi.fn(() => ({ fetch: fetchQuestions })),
+  liveClient: vi.fn(() => ({ fetch: vi.fn() })),
+  client: vi.fn(() => ({ fetch: fetchQuestions })),
 }));
 vi.mock("@/lib/questions/board-user-stats", () => ({
   adjustBoardUserStats: vi.fn(),
@@ -108,5 +109,38 @@ describe("getOlderQuestions（掲示板のもっと見る）", () => {
 
     expect(result).toEqual({ ok: false, error: "スレッドを読み込めませんでした" });
     spy.mockRestore();
+  });
+
+  it("会員ならそのページのIDだけでコメント数・スタンプを取りに行く", async () => {
+    fetchQuestions.mockResolvedValue([
+      question("q-7", "2026-10-03T00:00:00.000Z"),
+      question("q-8", "2026-10-02T00:00:00.000Z"),
+      question("q-9", "2026-10-01T00:00:00.000Z"),
+    ]);
+    vi.mocked(getCachedUser).mockResolvedValue({ id: "member-1" } as never);
+    const summaryIn = vi.fn().mockResolvedValue({
+      data: [
+        {
+          question_id: "q-7",
+          comment_count: 3,
+          latest_commented_at: "2026-11-01T00:00:00.000Z",
+          recent_commenters: [],
+        },
+      ],
+      error: null,
+    });
+    const reactionIn = vi.fn().mockResolvedValue({ data: [], error: null });
+    const from = vi.fn((table: string) =>
+      table === "question_comment_summaries"
+        ? { select: vi.fn(() => ({ in: summaryIn })) }
+        : { select: vi.fn(() => ({ eq: vi.fn(() => ({ in: reactionIn })) })) }
+    );
+    vi.mocked(createClient).mockResolvedValue({ from } as never);
+
+    const result = await getOlderQuestions({ excludeIds: [], limit: 2 });
+
+    expect(summaryIn).toHaveBeenCalledWith("question_id", ["q-7", "q-8"]);
+    expect(reactionIn).toHaveBeenCalledWith("target_id", ["q-7", "q-8"]);
+    expect(result.ok && result.items[0].commentCount).toBe(3);
   });
 });
