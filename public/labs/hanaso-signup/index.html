@@ -167,9 +167,9 @@ p{margin:0}
 /* ===== 言語 ===== */
 .row-btn{width:100%;height:50px;background:#fff;border-radius:14px;display:flex;align-items:center;justify-content:space-between;padding:0 14px 0 16px;font-size:17px;letter-spacing:-.43px}
 .row-btn .r{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub)}
-.sec-head{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;font-weight:600;color:var(--sub);height:24px;padding-top:2px}
+.sec-head{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-left:4px;font-size:13px;line-height:16px;font-weight:600;color:var(--sub);letter-spacing:-.08px}
 .sec-head small{font-size:12px;font-weight:400}
-.langs{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.langs{display:flex;flex-direction:column;gap:8px;margin-top:6px}
 .lang{height:56px;border:1px solid var(--line);border-radius:14px;display:flex;align-items:center;gap:12px;padding:0 16px;text-align:left;transition:background .15s,border-color .15s}
 .lang .flag{font-size:20px;line-height:28px}
 .lang .name{flex:1;font-size:17px;line-height:24px}
@@ -438,7 +438,7 @@ p{margin:0}
         <h2 class="h1">近くの話し相手と出会おう</h2>
         <p class="lead-p">性別と住んでいる国から、話しやすい相手を紹介します。</p>
         <div style="padding-top:24px">
-          <div class="sec-head"><span id="genderLabel">性別 <span class="req">必須</span></span></div>
+          <p class="label" id="genderLabel">性別 <span class="req">必須</span></p>
           <div class="langs" role="radiogroup" aria-labelledby="genderLabel" aria-describedby="genderErr" id="genderList"></div>
           <p class="error" id="genderErr" role="alert" style="margin-top:8px"></p>
         </div>
