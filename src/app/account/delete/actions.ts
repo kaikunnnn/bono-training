@@ -1,0 +1,64 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { checkDeletionEligibility } from "@/lib/account-deletion/check";
+import { deleteAccountData } from "@/lib/account-deletion/delete-data";
+import { createSanityAnonymizer } from "@/lib/account-deletion/sanity";
+import { runAccountDeletion, type DeleteAccountResult } from "@/lib/account-deletion/run";
+
+/**
+ * アカウント削除（rebono #219）。ログイン中の本人だけを消す。引数に user_id は取らない。
+ */
+export async function deleteAccount(confirmText: string): Promise<DeleteAccountResult> {
+  const supabase = await createClient();
+  const admin = createAdminClient();
+  // 認証サーバーで確かめた本人（getVerifiedUserId で入る）。メールはログに出さない
+  let verifiedEmail: string | null = null;
+
+  const result = await runAccountDeletion(
+    { confirmText },
+    {
+      async getVerifiedUserId() {
+        // getUser は認証サーバーへ問い合わせる（cookie の中身をそのまま信じない）
+        const { data, error } = await supabase.auth.getUser();
+        if (error || !data.user) return null;
+        verifiedEmail = data.user.email ?? null;
+        return data.user.id;
+      },
+      async checkEligibility(userId) {
+        const { data } = await supabase.auth.getSession();
+        return checkDeletionEligibility({
+          admin,
+          userId,
+          accessToken: data.session?.access_token ?? null,
+        });
+      },
+      async deleteData(userId) {
+        if (!admin) throw new Error("admin client is not configured");
+        await deleteAccountData(
+          { userId, email: verifiedEmail },
+          { admin, sanity: createSanityAnonymizer() },
+        );
+      },
+      async signOut() {
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+        // 認証ユーザーが消えた後はサインアウトが失敗することがあるので、Supabase の cookie を直接消す
+        const store = await cookies();
+        for (const c of store.getAll()) {
+          if (c.name.startsWith("sb-")) store.delete(c.name);
+        }
+      },
+    },
+  );
+
+  if (result.ok) {
+    revalidatePath("/", "layout");
+    // 掲示板の一覧・詳細に残った名前・アイコンを消す（プロフィール変更の伝播と同じ）
+    revalidatePath("/questions");
+    revalidateTag("questions", "max");
+  }
+  return result;
+}

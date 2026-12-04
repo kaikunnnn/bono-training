@@ -101,9 +101,9 @@ export function QuestionCard({ item, showEngagement }: QuestionCardProps) {
                     recentCommenters が空（コメント0件 or 非メンバー）なら描画しない。 */}
                 {recentCommenters.length > 0 && (
                   <span className="flex -space-x-1.5" aria-hidden>
-                    {recentCommenters.map((c) => (
+                    {recentCommenters.map((c, i) => (
                       <Avatar
-                        key={c.userId}
+                        key={c.userId ?? `withdrawn-${i}`}
                         className="size-5 ring-2 ring-surface"
                       >
                         {c.avatarUrl && (

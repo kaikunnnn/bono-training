@@ -123,7 +123,8 @@ export function Layout({ children, className, user, notificationSlot, boardDotSl
           非最大化・ズーム時もサイドバーが出るよう、閾値を xl(1280) → lg(1024) に下げた。 */}
       <aside
         className={cn(
-          "hidden lg:block fixed left-0 top-0 h-screen z-10",
+          // 縦の短いウィンドウでも下の「その他」（設定など）まで届くよう縦スクロールさせる（#219）
+          "hidden lg:block fixed left-0 top-0 h-screen z-10 overflow-y-auto overscroll-contain",
           isTop6 && "border-r border-black/10"
         )}
       >
@@ -154,7 +155,8 @@ export function Layout({ children, className, user, notificationSlot, boardDotSl
               </SheetTrigger>
               <SheetContent
                 side="left"
-                className="p-0 w-[280px] h-full"
+                // メニューが画面より高いとき（スマホ・横向き）に下の「設定」等まで届くよう縦スクロールさせる（#219）
+                className="p-0 w-[280px] h-full overflow-y-auto overscroll-contain"
                 // メニュー内のリンクを選択したら、遷移先が同じ場合もSheetを閉じる
                 onClick={(e) => {
                   if (e.target instanceof Element && e.target.closest("a")) {

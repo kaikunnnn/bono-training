@@ -70,7 +70,8 @@ export function QuestionCommentItem({
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
-  const isOwner = currentUserId === comment.userId;
+  // 退会した会員のコメントは userId が null。未ログイン（null）同士を本人扱いしない（#219）
+  const isOwner = currentUserId != null && currentUserId === comment.userId;
   const wasEdited = comment.updatedAt !== comment.createdAt;
 
   const handleSave = () => {

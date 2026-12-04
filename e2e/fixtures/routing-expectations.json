@@ -44,6 +44,19 @@
       "expectLocationPrefix": "/login"
     },
     {
+      "id": "account-delete-anon",
+      "path": "/account/delete",
+      "cookie": "none",
+      "expectStatus": 307,
+      "expectLocationPrefix": "/login"
+    },
+    {
+      "id": "goodbye-anon",
+      "path": "/goodbye",
+      "cookie": "none",
+      "expectStatus": 200
+    },
+    {
       "id": "login-authed",
       "path": "/login",
       "cookie": "dummy",
