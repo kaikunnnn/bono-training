@@ -72,8 +72,8 @@ export default function LessonContentItem({
         )}
       </div>
 
-      {/* 矢印アイコン */}
-      <div className="flex-shrink-0">
+      {/* 矢印アイコン（スマホ幅では本文の幅を確保するため非表示。カード全体がリンクなので押せる範囲は変わらない） */}
+      <div className="hidden sm:block flex-shrink-0">
         <div className="w-8 h-8 flex items-center justify-center rounded-full border border-gray-200 group-hover:border-gray-300 group-hover:bg-gray-50 transition-colors">
           <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-gray-600 transition-[transform,color] duration-200 group-hover:translate-x-0.5" />
         </div>
