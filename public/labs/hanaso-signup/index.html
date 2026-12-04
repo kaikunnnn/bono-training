@@ -95,7 +95,6 @@ p{margin:0}
 .input:focus{border-color:var(--teal);box-shadow:0 0 0 3px rgba(31,111,120,.14)}
 .input.err,.input.err:focus,.date-field.err{border-color:var(--danger);box-shadow:0 0 0 3px rgba(200,55,45,.12)}
 .pw.err,.pw.err:focus-within{box-shadow:0 0 0 1.5px var(--danger),0 0 0 4.5px rgba(200,55,45,.12)}
-.langs.err .lang{border-color:var(--danger)}
 .help{padding-left:4px;font-size:13px;line-height:19.5px;color:var(--sub)}
 .error{padding-left:4px;font-size:13px;line-height:19.5px;color:var(--danger);display:none}
 .error.show{display:block}
@@ -626,7 +625,7 @@ p{margin:0}
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
   }
-  // エラーの文字と一緒に、その欄の枠も赤くする
+  // エラーの文字と一緒に、入力欄の枠も赤くする（選択肢の一覧は文字だけ。aria-invalid は付ける）
   const ERR_FIELD = { emailErr: '#email', codeErr: '#codeBoxes', pwErr: '#s-password .pw', langErr: '#learnList', birthErr: '#dateField', genderErr: '#genderList', nickErr: '#nick' };
   function err(el, msg) {
     el.textContent = msg; el.classList.toggle('show', !!msg);
