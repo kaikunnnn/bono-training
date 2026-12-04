@@ -30,7 +30,8 @@ export type ServerTraceLabel =
   | "questions.list.access"
   | "questions.list.data"
   | "questions.list.cms"
-  | "questions.older.cms"
+  | "questions.list.activity"
+  | "questions.list.cards"
   | "questions.engagement.summaries"
   | "questions.engagement.reactions"
   | "questions.detail.reactions";

@@ -15,6 +15,9 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/sanity", () => ({
   liveClient: vi.fn(() => ({ fetch: fetchQuestions })),
 }));
+vi.mock("@/lib/questions/latest-comment-times", () => ({
+  getLatestCommentTimes: vi.fn(async () => new Map()),
+}));
 vi.mock("@/lib/questions/board-user-stats", () => ({
   adjustBoardUserStats: vi.fn(),
 }));
