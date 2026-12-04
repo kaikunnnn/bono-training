@@ -31,6 +31,7 @@ enable_signup = true
 [auth.email]
 enable_signup = true
 double_confirm_changes = true
+# 本番の「Confirm email」に当たる設定。本番を有効にする前に、ローカルでも true にして確かめる（rebono #385）
 enable_confirmations = false
 
 [auth.email.template.confirmation]

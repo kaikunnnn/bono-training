@@ -6,6 +6,8 @@ export type AuthEventType =
   // 登録ボタンを押したが、サーバーとの通信そのものが失敗した（ブラウザ側で検知）
   | "signup_request_failed"
   | "password_reset_failed"
+  // 登録の確認メールの送り直しに失敗した
+  | "signup_confirmation_resend_failed"
   | "otp_verification_failed"
   | "callback_failed"
   | "password_update_failed";
