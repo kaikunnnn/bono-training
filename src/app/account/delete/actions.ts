@@ -7,6 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { checkDeletionEligibility } from "@/lib/account-deletion/check";
 import { deleteAccountData } from "@/lib/account-deletion/delete-data";
 import { createSanityAnonymizer } from "@/lib/account-deletion/sanity";
+import { notifyDeletionFailure, recordDeletionEvent } from "@/lib/account-deletion/ops";
 import { runAccountDeletion, type DeleteAccountResult } from "@/lib/account-deletion/run";
 
 /**
@@ -43,6 +44,9 @@ export async function deleteAccount(confirmText: string): Promise<DeleteAccountR
           { admin, sanity: createSanityAnonymizer() },
         );
       },
+      recordOutcome: (userId, outcome, failedStep) =>
+        recordDeletionEvent(admin, userId, outcome, failedStep),
+      notifyFailure: notifyDeletionFailure,
       async signOut() {
         await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
         // 認証ユーザーが消えた後はサインアウトが失敗することがあるので、Supabase の cookie を直接消す

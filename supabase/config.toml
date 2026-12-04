@@ -57,3 +57,7 @@ verify_jwt = false
 # 未認証リクエストでの Stripe API 叩き（DoS）を入口で弾く。
 [functions.link-stripe-subscription]
 verify_jwt = true
+
+# アカウント削除前の契約確認（rebono #219）。ログイン中の本人専用・Stripe を読むため JWT検証を有効化。
+[functions.account-deletion-check]
+verify_jwt = true

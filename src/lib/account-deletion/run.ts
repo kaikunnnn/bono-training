@@ -21,7 +21,26 @@ export interface RunAccountDeletionDeps {
   checkEligibility(userId: string): Promise<AccountDeletionEligibility>;
   deleteData(userId: string): Promise<void>;
   signOut(): Promise<void>;
+  /** 削除の記録（いつ・どの user_id・結果）。失敗しても結果は変えない */
+  recordOutcome?(userId: string, outcome: "completed" | "failed", failedStep: string | null): Promise<void>;
+  /** 失敗を運営に知らせる。失敗しても結果は変えない */
+  notifyFailure?(userId: string, failedStep: string): Promise<void>;
   log?(message: string): void;
+}
+
+/** delete-data の AccountDeletionError.step（それ以外の例外は unknown） */
+function stepOf(err: unknown): string {
+  const step = err && typeof err === "object" && "step" in err ? (err as { step: unknown }).step : null;
+  return typeof step === "string" && step.length > 0 ? step.slice(0, 100) : "unknown";
+}
+
+async function quietly(fn: (() => Promise<void>) | undefined): Promise<void> {
+  if (!fn) return;
+  try {
+    await fn();
+  } catch {
+    // 記録・知らせの失敗で削除の結果は変えない
+  }
 }
 
 export async function runAccountDeletion(
@@ -65,7 +84,10 @@ export async function runAccountDeletion(
   try {
     await deps.deleteData(userId);
   } catch (err) {
-    log(`[account-deletion] failed user=${userId} ${err instanceof Error ? err.message : "unknown"}`);
+    const step = stepOf(err);
+    log(`[account-deletion] failed user=${userId} step=${step}`);
+    await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "failed", step)));
+    await quietly(deps.notifyFailure && (() => deps.notifyFailure!(userId, step)));
     return {
       ok: false,
       error: "failed",
@@ -75,6 +97,7 @@ export async function runAccountDeletion(
   }
 
   log(`[account-deletion] completed user=${userId}`);
+  await quietly(deps.recordOutcome && (() => deps.recordOutcome!(userId, "completed", null)));
   // 認証ユーザーは消えているので、サインアウトの失敗は無視して cookie だけ確実に消す
   try {
     await deps.signOut();

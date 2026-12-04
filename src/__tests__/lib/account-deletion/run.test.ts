@@ -8,6 +8,8 @@ function deps(over: Partial<RunAccountDeletionDeps> & { eligibility?: AccountDel
     checkEligibility: vi.fn(async () => over.eligibility ?? ({ status: "deletable" } as const)),
     deleteData: vi.fn(async () => undefined),
     signOut: vi.fn(async () => undefined),
+    recordOutcome: vi.fn(async () => undefined),
+    notifyFailure: vi.fn(async () => undefined),
     log: vi.fn(),
     ...over,
   };
@@ -78,5 +80,35 @@ describe("runAccountDeletion", () => {
     const d = deps();
     await runAccountDeletion({ confirmText: "削除" }, d);
     for (const [msg] of d.log.mock.calls) expect(String(msg)).not.toMatch(/@/);
+  });
+
+  it("完了したら記録する（失敗の知らせは出さない）", async () => {
+    const d = deps();
+    await runAccountDeletion({ confirmText: "削除" }, d);
+    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "completed", null);
+    expect(d.notifyFailure).not.toHaveBeenCalled();
+  });
+
+  it("失敗したら、失敗した手順つきで記録し、運営に知らせる", async () => {
+    const err = Object.assign(new Error("x"), { step: "sanity" });
+    const d = deps({ deleteData: vi.fn(async () => { throw err; }) });
+    await runAccountDeletion({ confirmText: "削除" }, d);
+    expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "sanity");
+    expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "sanity");
+  });
+
+  it("記録・知らせが失敗しても、削除の結果は変わらない", async () => {
+    const d = deps({
+      recordOutcome: vi.fn(async () => { throw new Error("db down"); }),
+      notifyFailure: vi.fn(async () => { throw new Error("slack down"); }),
+    });
+    expect(await runAccountDeletion({ confirmText: "削除" }, d)).toEqual({ ok: true });
+    const d2 = deps({
+      deleteData: vi.fn(async () => { throw new Error("boom"); }),
+      recordOutcome: vi.fn(async () => { throw new Error("db down"); }),
+      notifyFailure: vi.fn(async () => { throw new Error("slack down"); }),
+    });
+    expect(await runAccountDeletion({ confirmText: "削除" }, d2)).toMatchObject({ ok: false, error: "failed" });
+    expect(d2.notifyFailure).toHaveBeenCalledWith("user-me", "unknown");
   });
 });

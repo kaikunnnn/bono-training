@@ -5,7 +5,8 @@ import { WITHDRAWN_USER_NAME } from "./eligibility";
 /**
  * 会員1人分のデータを消す（rebono #219）。管理者クライアントで動く。
  *
- * 順番: 掲示板コメントの匿名化 → Sanity の投稿の匿名化 → Storage のアバター → 外部キーで止まる表・
+ * 順番: 下ごしらえ（Sanity の設定・読み取り・書き込みの dryRun、Storage の読み取り。ここで止まれば何も
+ * 変えていない）→ 掲示板コメントの匿名化 → Sanity の投稿の匿名化 → Storage のアバター → 外部キーで止まる表・
  * 外部キーの無い表の行 → auth.users（残りの表は外部キーの CASCADE / SET NULL で一緒に処理される）。
  * コメントを最初にするのは、マイグレーション 20261204000000（user_id を NULL 可にする）が未適用の DB では
  * user_id = NULL の書き込みが NOT NULL 違反で失敗し、何も変えずに止まるようにするため（未適用のまま
@@ -32,8 +33,11 @@ const OPTIONAL_TABLES = new Set<string>(["cancel_reservation_events"]);
 export const AVATAR_BUCKET = "avatars";
 
 export interface SanityAnonymizer {
-  /** 本人の質問・アウトプットから、名前・アイコン・メール・userId を消す */
-  anonymizeUserContent(userId: string): Promise<void>;
+  /**
+   * 下ごしらえ: 設定・読み取り・書き込み（dryRun）が通るかを、何も変えずに確かめる。
+   * 返した commit で、本人の質問・アウトプットから名前・アイコン・メール・userId を消す
+   */
+  prepare(userId: string): Promise<{ commit(): Promise<void> }>;
 }
 
 export interface DeleteAccountTarget {
@@ -71,6 +75,18 @@ export async function deleteAccountData(
   const { userId } = target;
   if (!userId) throw new AccountDeletionError("input");
 
+  // 0) 下ごしらえ。ここまでは何も変えない（失敗したらそのまま止まる）
+  let sanityCommit: () => Promise<void>;
+  try {
+    sanityCommit = (await sanity.prepare(userId)).commit;
+  } catch (err) {
+    throw new AccountDeletionError("sanity_prepare", err);
+  }
+  const { data: files, error: listError } = await admin.storage
+    .from(AVATAR_BUCKET)
+    .list(userId, { limit: 1000 });
+  if (listError) throw new AccountDeletionError("storage_list", listError);
+
   // 1) 掲示板コメント: 残して、名前・アイコン・user_id を外す（決定6）
   const { error: commentError } = await admin
     .from("question_comments")
@@ -80,16 +96,12 @@ export async function deleteAccountData(
 
   // 2) Sanity: 質問は残し、投稿者を「退会したユーザー」に。アウトプットはメール等を消す
   try {
-    await sanity.anonymizeUserContent(userId);
+    await sanityCommit();
   } catch (err) {
     throw new AccountDeletionError("sanity", err);
   }
 
   // 3) Storage: プロフィール画像（avatars/{uid}/）。質問・コメントの添付画像は投稿と一緒に残す
-  const { data: files, error: listError } = await admin.storage
-    .from(AVATAR_BUCKET)
-    .list(userId, { limit: 1000 });
-  if (listError) throw new AccountDeletionError("storage_list", listError);
   if (files && files.length > 0) {
     const { error: removeError } = await admin.storage
       .from(AVATAR_BUCKET)

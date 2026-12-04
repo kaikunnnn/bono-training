@@ -89,10 +89,20 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
     expect(offenders).toEqual([]);
   });
 
+  it("Sanity の下ごしらえで失敗 → 何も変えずに止まる（コメントもユーザーも元のまま）", async () => {
+    const sanity = { prepare: vi.fn(async () => { throw new Error("sanity write client is not configured"); }) };
+    await expect(deleteAccountData({ userId: target, email: null }, { admin, sanity })).rejects.toThrow(/sanity_prepare/);
+    expect(psql(`select author_name from question_comments where user_id = '${target}'`)).toEqual([["名前"]]);
+    expect(psql(`select count(*) from auth.users where id = '${target}'`)[0][0]).toBe("1");
+    expect(psql(`select count(*) from ai_chat_usage where user_id = '${target}'`)[0][0]).toBe("1");
+  });
+
   it("削除すると本人の行は全部の表から消え、コメントは匿名で残り、他人の行は残る", async () => {
-    const sanity = { anonymizeUserContent: vi.fn(async () => undefined) };
+    const commit = vi.fn(async () => undefined);
+    const sanity = { prepare: vi.fn(async () => ({ commit })) };
     await deleteAccountData({ userId: target, email: `acctdel-target-${stamp}@example.com` }, { admin, sanity });
-    expect(sanity.anonymizeUserContent).toHaveBeenCalledWith(target);
+    expect(sanity.prepare).toHaveBeenCalledWith(target);
+    expect(commit).toHaveBeenCalledTimes(1);
 
     // user を表しそうな uuid 列をカタログから全部拾って、本人の行が残っていないか見る
     const cols = psql(`
@@ -127,6 +137,6 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
   }, 30_000);
 
   it("もう一度実行しても失敗しない（やり直せる）", async () => {
-    await expect(deleteAccountData({ userId: target, email: null }, { admin, sanity: { anonymizeUserContent: async () => undefined } })).resolves.toBeUndefined();
+    await expect(deleteAccountData({ userId: target, email: null }, { admin, sanity: { prepare: async () => ({ commit: async () => undefined }) } })).resolves.toBeUndefined();
   });
 });
