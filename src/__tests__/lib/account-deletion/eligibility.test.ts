@@ -21,10 +21,35 @@ describe("parseStripeCheckResult", () => {
       reason: "none",
       endsAt: null,
       cancelable: false,
+      needsSupport: false,
     });
     expect(
       parseStripeCheckResult({ deletable: false, reason: "cancel_scheduled", endsAt: "2027-01-01T00:00:00Z", cancelable: true }),
-    ).toEqual({ deletable: false, reason: "cancel_scheduled", endsAt: "2027-01-01T00:00:00Z", cancelable: true });
+    ).toEqual({
+      deletable: false,
+      reason: "cancel_scheduled",
+      endsAt: "2027-01-01T00:00:00Z",
+      cancelable: true,
+      needsSupport: false,
+    });
+  });
+
+  it("needsSupport は解約予約のときだけ true になりうる。両方 true なら即時解約させない", () => {
+    expect(
+      parseStripeCheckResult({ deletable: false, reason: "cancel_scheduled", endsAt: null, needsSupport: true }),
+    ).toMatchObject({ cancelable: false, needsSupport: true });
+    expect(
+      parseStripeCheckResult({ deletable: false, reason: "active", endsAt: null, needsSupport: true })?.needsSupport,
+    ).toBe(false);
+    expect(
+      parseStripeCheckResult({
+        deletable: false,
+        reason: "cancel_scheduled",
+        endsAt: null,
+        cancelable: true,
+        needsSupport: true,
+      }),
+    ).toMatchObject({ cancelable: false, needsSupport: true });
   });
 
   it("cancelable は解約予約のときだけ true になりうる。項目が無ければ false", () => {
@@ -43,12 +68,13 @@ describe("parseStripeCheckResult", () => {
 });
 
 describe("combineEligibility", () => {
-  const ok = { deletable: true, reason: "none" as const, endsAt: null, cancelable: false };
-  const scheduled = (cancelable: boolean) => ({
+  const ok = { deletable: true, reason: "none" as const, endsAt: null, cancelable: false, needsSupport: false };
+  const scheduled = (cancelable: boolean, needsSupport = false) => ({
     deletable: false,
     reason: "cancel_scheduled" as const,
     endsAt: "2027-01-01T00:00:00Z",
     cancelable,
+    needsSupport,
   });
 
   it("Stripe も DB も問題なし → 削除できる", () => {
@@ -63,7 +89,7 @@ describe("combineEligibility", () => {
 
   it("Stripe に契約が残る → Stripe の理由で止める（DB が無料扱いでも）", () => {
     expect(
-      combineEligibility({ deletable: false, reason: "active", endsAt: null, cancelable: false }, [row({ is_active: false })]),
+      combineEligibility({ deletable: false, reason: "active", endsAt: null, cancelable: false, needsSupport: false }, [row({ is_active: false })]),
     ).toEqual({ status: "blocked", reason: "active", endsAt: null });
   });
 
@@ -99,6 +125,15 @@ describe("combineEligibility", () => {
       status: "blocked",
       reason: "cancel_scheduled",
       endsAt: "2027-01-01T00:00:00Z",
+    });
+  });
+
+  it("メールだけで見つかった顧客の解約予約（needsSupport）→ 即時解約させず、お問い合わせに案内する", () => {
+    expect(combineEligibility(scheduled(false, true), noRows)).toEqual({
+      status: "blocked",
+      reason: "cancel_scheduled",
+      endsAt: "2027-01-01T00:00:00Z",
+      needsContact: true,
     });
   });
 });

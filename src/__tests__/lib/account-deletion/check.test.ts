@@ -16,7 +16,7 @@ describe("fetchStripeCheck（Edge Function の呼び出し）", () => {
   it("成功の応答を本人のトークン付きで受け取る", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ deletable: true, reason: "none", endsAt: null })));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await fetchStripeCheck("token-abc")).toEqual({ deletable: true, reason: "none", endsAt: null, cancelable: false });
+    expect(await fetchStripeCheck("token-abc")).toEqual({ deletable: true, reason: "none", endsAt: null, cancelable: false, needsSupport: false });
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:54321/functions/v1/account-deletion-check");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token-abc");
@@ -63,6 +63,7 @@ describe("requestStripeClose（削除の直前の Stripe の後始末）", () =>
       ["not_allowed", "not_allowed"],
       ["consent_required", "consent_required"],
       ["customer_conflict", "conflict"],
+      ["needs_support", "needs_support"],
       ["whatever", "failed"],
     ] as const) {
       vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error }), { status: 409 })));

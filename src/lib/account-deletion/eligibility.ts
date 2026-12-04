@@ -21,7 +21,11 @@ export type AccountDeletionEligibility =
   | { status: "deletable" }
   /** 解約予約済み。同意のうえで即時解約してから削除できる。endsAt は本来の利用期間の終わり */
   | { status: "cancel_required"; endsAt: string | null }
-  | { status: "blocked"; reason: DeletionBlockReason; endsAt: string | null }
+  /**
+   * 削除できない。needsContact は、解約予約済みの契約がメールアドレスだけで見つかった（この会員に
+   * 紐づいていない）Stripe 顧客にあり、本人のものと確かめられないので、お問い合わせに案内するとき
+   */
+  | { status: "blocked"; reason: DeletionBlockReason; endsAt: string | null; needsContact?: boolean }
   | { status: "unknown" };
 
 /** Edge Function account-deletion-check の応答（成功時） */
@@ -31,6 +35,11 @@ export interface StripeCheckResult {
   endsAt: string | null;
   /** 解約予約済みの契約だけが残っていて、即時解約すれば削除できる */
   cancelable: boolean;
+  /**
+   * 解約予約済みの契約だけが残っているが、メール検索だけで見つかった（DB でこの会員に紐づいていない）
+   * 顧客の契約がある。即時解約せず、お問い合わせに案内する
+   */
+  needsSupport: boolean;
 }
 
 const BLOCK_REASONS: readonly string[] = [
@@ -49,13 +58,21 @@ export function parseStripeCheckResult(body: unknown): StripeCheckResult | null 
   const endsAt = typeof b.endsAt === "string" ? b.endsAt : null;
   if (b.deletable) {
     return b.reason === "none"
-      ? { deletable: true, reason: "none", endsAt: null, cancelable: false }
+      ? { deletable: true, reason: "none", endsAt: null, cancelable: false, needsSupport: false }
       : null;
   }
   if (typeof b.reason !== "string" || !BLOCK_REASONS.includes(b.reason)) return null;
   // cancelable は解約予約のときだけ意味を持つ。true 以外（古い関数で項目が無い等）は false に倒す
-  const cancelable = b.reason === "cancel_scheduled" && b.cancelable === true;
-  return { deletable: false, reason: b.reason as DeletionBlockReason, endsAt, cancelable };
+  const needsSupport = b.reason === "cancel_scheduled" && b.needsSupport === true;
+  // 両方 true は関数の不具合。即時解約に進ませない
+  const cancelable = b.reason === "cancel_scheduled" && b.cancelable === true && !needsSupport;
+  return {
+    deletable: false,
+    reason: b.reason as DeletionBlockReason,
+    endsAt,
+    cancelable,
+    needsSupport,
+  };
 }
 
 /** DB の user_subscriptions の行（判定に使う列だけ） */
@@ -82,6 +99,10 @@ export function combineEligibility(
     // （DB は解約予約の反映が遅れていることがあるので、ここでは Stripe を正とする）
     if (stripe.reason === "cancel_scheduled" && stripe.cancelable) {
       return { status: "cancel_required", endsAt: stripe.endsAt };
+    }
+    // メールアドレスだけで見つかった顧客の解約予約は、本人のものと確かめられないので、お問い合わせに案内する
+    if (stripe.reason === "cancel_scheduled" && stripe.needsSupport) {
+      return { status: "blocked", reason: "cancel_scheduled", endsAt: stripe.endsAt, needsContact: true };
     }
     return { status: "blocked", reason: stripe.reason, endsAt: stripe.endsAt };
   }

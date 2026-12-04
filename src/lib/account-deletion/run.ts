@@ -28,6 +28,7 @@ export type DeleteAccountResult =
         | "check_unavailable"
         | "prepare_failed"
         | "stripe_failed"
+        | "needs_support"
         | "failed";
       message: string;
     };
@@ -38,11 +39,13 @@ export type DeleteAccountResult =
  * - not_allowed: 予約なしの有料などが残っていて、何もしなかった
  * - consent_required: 解約する契約があるのに同意が届いていない。何もしなかった
  * - conflict: 同じメールの顧客が別の会員に紐づいている。何もしなかった（運営が確認する）
+ * - needs_support: メールアドレスだけで見つかった（この会員に紐づいていない）顧客に解約予約済みの契約がある。
+ *   本人のものと確かめられないので解約せず、何もしなかった（お問い合わせに案内し、運営が確認する）
  * - failed: 失敗・確かめられない
  */
 export type StripeCloseResult =
   | { status: "ok"; canceledSubscriptionIds: string[] }
-  | { status: "not_allowed" | "consent_required" | "conflict" | "failed" };
+  | { status: "not_allowed" | "consent_required" | "conflict" | "needs_support" | "failed" };
 
 export interface DeletionEventDetails {
   /** 削除のために即時解約した Stripe の契約ID */
@@ -90,6 +93,9 @@ async function quietly(fn: (() => Promise<void>) | undefined): Promise<void> {
 const NOT_ELIGIBLE_MESSAGE =
   "有料プランのご契約が続いているため、削除できません。先にプランを解約してください。";
 
+const NEEDS_SUPPORT_MESSAGE =
+  "ご契約の確認が必要なため、削除していません（ご契約もそのままです）。お手数ですが、お問い合わせください。";
+
 export async function runAccountDeletion(
   input: { confirmText: string; acceptForfeit?: boolean },
   deps: RunAccountDeletionDeps,
@@ -132,6 +138,10 @@ export async function runAccountDeletion(
   }
   if (eligibility.status === "blocked") {
     log(`[account-deletion] blocked: ${eligibility.reason} user=${userId}`);
+    if (eligibility.needsContact) {
+      await fail(userId, "stripe_needs_support", undefined);
+      return { ok: false, error: "needs_support", message: NEEDS_SUPPORT_MESSAGE };
+    }
     return { ok: false, error: "not_eligible", message: NOT_ELIGIBLE_MESSAGE };
   }
   if (eligibility.status === "cancel_required" && !acceptForfeit) {
@@ -174,6 +184,10 @@ export async function runAccountDeletion(
       message:
         "ご契約の状態が変わりました。ページを開き直し、残りのご利用期間と返金についての確認にチェックを入れてください。",
     };
+  }
+  if (close.status === "needs_support") {
+    await fail(userId, "stripe_needs_support", undefined);
+    return { ok: false, error: "needs_support", message: NEEDS_SUPPORT_MESSAGE };
   }
   if (close.status !== "ok") {
     await fail(userId, close.status === "conflict" ? "stripe_customer_conflict" : "stripe_close", undefined);

@@ -12,6 +12,9 @@ import type { DeletionEventDetails } from "./run";
  * - どちらもベストエフォート（失敗しても削除の結果は変えない）
  */
 
+/** メールだけで見つかった顧客に解約予約済みの契約があって止めたときの手順名 */
+export const NEEDS_SUPPORT_STEP = "stripe_needs_support";
+
 export async function recordDeletionEvent(
   admin: SupabaseClient | null,
   userId: string,
@@ -42,7 +45,14 @@ export async function notifyDeletionFailure(
   }
   const canceled = details?.canceledSubscriptionIds ?? [];
   const text =
-    `:warning: アカウント削除が途中で止まりました（手順: \`${failedStep}\`）\n` +
+    failedStep === NEEDS_SUPPORT_STEP
+      ? `:warning: アカウント削除を止めました（手順: \`${failedStep}\`）\n` +
+        `• user_id: \`${userId}\`\n` +
+        `• この会員に紐づいていない（メールアドレスが同じだけの）Stripe 顧客に、解約予約済みの契約があります。` +
+        `本人のものか確かめられないので、解約も削除もしていません\n` +
+        `• 会員には「お問い合わせください」と出ています。本人確認のうえ、運営が契約と削除を扱ってください\n` +
+        `• 記録: account_deletion_events。対応手順: rebono/issues/219_アカウント削除機能_設定画面.md`
+      : `:warning: アカウント削除が途中で止まりました（手順: \`${failedStep}\`）\n` +
     `• user_id: \`${userId}\`\n` +
     (canceled.length > 0
       ? `• *Stripe の契約は即時解約済み*: ${canceled.map((id) => `\`${id}\``).join(", ")}（会員にもそう伝えています）\n`
@@ -59,5 +69,28 @@ export async function notifyDeletionFailure(
     if (!res.ok) console.warn(`[account-deletion] ops alert failed (status ${res.status})`);
   } catch {
     console.warn("[account-deletion] ops alert threw");
+  }
+}
+
+/**
+ * 削除ページを開いた時点で「お問い合わせが必要」と分かったときに、記録して運営に知らせる。
+ * ページを開くたびに知らせないよう、同じ会員の同じ記録が直近24時間にあれば何もしない。ベストエフォート
+ */
+export async function notifyNeedsSupportOnce(admin: SupabaseClient | null, userId: string): Promise<void> {
+  if (!admin) return;
+  try {
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await admin
+      .from("account_deletion_events")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("failed_step", NEEDS_SUPPORT_STEP)
+      .gte("created_at", since)
+      .limit(1);
+    if (error || (data && data.length > 0)) return;
+    await recordDeletionEvent(admin, userId, "failed", NEEDS_SUPPORT_STEP);
+    await notifyDeletionFailure(userId, NEEDS_SUPPORT_STEP);
+  } catch {
+    console.warn("[account-deletion] needs-support alert threw");
   }
 }

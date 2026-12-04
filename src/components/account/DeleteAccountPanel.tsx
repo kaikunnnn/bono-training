@@ -85,6 +85,18 @@ export function DeleteAccountPanel({ eligibility }: { eligibility: AccountDeleti
     );
   }
 
+  if (eligibility.status === "blocked" && eligibility.needsContact) {
+    return (
+      <SettingsCard>
+        <h2 className={sectionTitle}>ご契約の確認が必要です</h2>
+        <p className={`${bodyText} mb-4`}>
+          このアカウントのメールアドレスに、解約のお手続き済みのご契約が見つかりました。ご本人のご契約かを確認する必要があるため、このページからは削除できません。お手数ですが、お問い合わせください。
+        </p>
+        <ContactLink>お問い合わせ</ContactLink>
+      </SettingsCard>
+    );
+  }
+
   if (eligibility.status === "blocked") {
     const endsAt = formatDate(eligibility.endsAt);
     return (

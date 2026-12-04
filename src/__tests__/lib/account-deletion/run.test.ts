@@ -197,6 +197,29 @@ describe("runAccountDeletion", () => {
       expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_customer_conflict", undefined);
     });
 
+    it("メールだけで見つかった顧客の解約予約（needs_support）→ 解約も削除もせず、お問い合わせに案内し運営に知らせる", async () => {
+      const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => ({ status: "needs_support" }) as const) });
+      const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(r).toMatchObject({ ok: false, error: "needs_support" });
+      expect(r.ok === false && r.message).toContain("お問い合わせください");
+      expect(d.deleteData).not.toHaveBeenCalled();
+      expect(d.signOut).not.toHaveBeenCalled();
+      expect(d.recordOutcome).toHaveBeenCalledWith("user-me", "failed", "stripe_needs_support", undefined);
+      expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_needs_support", undefined);
+    });
+
+    it("画面の確認で needsContact（お問い合わせが必要）→ Stripe に触らず止め、運営に知らせる", async () => {
+      const d = deps({
+        eligibility: { status: "blocked", reason: "cancel_scheduled", endsAt: null, needsContact: true },
+      });
+      const r = await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d);
+      expect(r).toMatchObject({ ok: false, error: "needs_support" });
+      expect(d.prepareData).not.toHaveBeenCalled();
+      expect(d.closeStripe).not.toHaveBeenCalled();
+      expect(d.deleteData).not.toHaveBeenCalled();
+      expect(d.notifyFailure).toHaveBeenCalledWith("user-me", "stripe_needs_support", undefined);
+    });
+
     it("直前に予約なしの有料に戻っていた（not_allowed）・同意が届かない → 何も消さない", async () => {
       const d = deps({ eligibility: scheduled, closeStripe: vi.fn(async () => ({ status: "not_allowed" }) as const) });
       expect(await runAccountDeletion({ confirmText: "削除", acceptForfeit: true }, d)).toMatchObject({

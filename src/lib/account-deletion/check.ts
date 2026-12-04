@@ -78,6 +78,7 @@ export async function requestStripeClose(
       if (body?.error === "not_allowed") return { status: "not_allowed" };
       if (body?.error === "consent_required") return { status: "consent_required" };
       if (body?.error === "customer_conflict") return { status: "conflict" };
+      if (body?.error === "needs_support") return { status: "needs_support" };
     }
     if (res.ok && body?.ok === true) {
       const ids = Array.isArray(body.canceledSubscriptionIds)

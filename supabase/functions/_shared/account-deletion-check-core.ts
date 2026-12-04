@@ -37,6 +37,16 @@ interface ListPage<T> {
 /** Stripe のサブスク（使う項目だけ） */
 export type StripeSubscription = SubscriptionLike & { id: string };
 
+/** 一覧で読んだサブスク。どの顧客から読んだかを持つ */
+type ListedSubscription = StripeSubscription & { customer: string };
+
+/** DB（stripe_customers / user_subscriptions）でこの会員に紐づく顧客ID */
+function dbLinkedIds(dbCustomerIds: Iterable<string | null | undefined>): Set<string> {
+  const ids = new Set<string>();
+  for (const id of dbCustomerIds) if (id && id.startsWith("cus_")) ids.add(id);
+  return ids;
+}
+
 /** 使う Stripe の機能だけ（読むだけ） */
 export interface StripeLike {
   customers: {
@@ -118,13 +128,14 @@ export async function collectCustomerIds(
 async function listSubscriptions(
   stripe: StripeLike,
   customerIds: Iterable<string>,
-): Promise<StripeSubscription[]> {
-  const subscriptions: StripeSubscription[] = [];
+): Promise<ListedSubscription[]> {
+  const subscriptions: ListedSubscription[] = [];
   for (const customer of customerIds) {
     const page = await stripe.subscriptions.list({ customer, status: "all", limit: 100 });
     assertComplete(page, "subscriptions");
     for (const s of page.data) {
       subscriptions.push({
+        customer,
         id: s.id,
         status: s.status,
         cancel_at_period_end: s.cancel_at_period_end,
@@ -136,21 +147,42 @@ async function listSubscriptions(
   return subscriptions;
 }
 
-/** 確認の結果。cancelable は「解約予約済みの契約だけが残っていて、即時解約すれば削除できる」 */
-export type StripeCheckResponse = StripeDeletionEligibility & { cancelable: boolean };
+/**
+ * 確認の結果。
+ * - cancelable: 解約予約済みの契約だけが残っていて、どれも DB でこの会員に紐づく顧客のもの（即時解約すれば削除できる）
+ * - needsSupport: 解約予約済みの契約だけが残っているが、メール検索だけで見つかった（DB で紐づいていない）顧客の
+ *   契約がある。本人のものと確かめられないので即時解約しない。お問い合わせに案内する
+ */
+export type StripeCheckResponse = StripeDeletionEligibility & {
+  cancelable: boolean;
+  needsSupport: boolean;
+};
+
+/** 終わっていない契約のうち、DB でこの会員に紐づいていない顧客のものがあるか */
+function hasEmailOnlyRemaining(remaining: ListedSubscription[], linked: Set<string>): boolean {
+  return remaining.some((s) => !linked.has(s.customer));
+}
 
 export async function checkStripeEligibility(
   stripe: StripeLike,
   email: string | null | undefined,
   dbCustomerIds: Iterable<string | null | undefined>,
 ): Promise<{ result: StripeCheckResponse; customers: number; subscriptions: number }> {
-  const customerIds = await collectCustomerIds(stripe, email, dbCustomerIds);
+  const linked = dbLinkedIds(dbCustomerIds);
+  const customerIds = await collectCustomerIds(stripe, email, linked);
   const subscriptions = await listSubscriptions(stripe, customerIds);
   const classified = classifyStripeSubscriptions(subscriptions);
+  const scheduledOnly =
+    classified.reason === "cancel_scheduled" && canCancelForDeletion(subscriptions);
+  const emailOnly = hasEmailOnlyRemaining(
+    subscriptions.filter((s) => !isEndedSubscription(s)),
+    linked,
+  );
   return {
     result: {
       ...classified,
-      cancelable: classified.reason === "cancel_scheduled" && canCancelForDeletion(subscriptions),
+      cancelable: scheduledOnly && !emailOnly,
+      needsSupport: scheduledOnly && emailOnly,
     },
     customers: customerIds.size,
     subscriptions: subscriptions.length,
@@ -166,6 +198,11 @@ export type CloseStripeResult =
       customers: number;
     }
   | { outcome: "not_allowed"; reason: DeletionBlockReason }
+  /**
+   * 解約予約済みの契約が、メール検索だけで見つかった（DB でこの会員に紐づいていない）顧客にある。
+   * 本人のものと確かめられないので解約しない（本番はメール確認が無効で、他人のメールでも登録できるため）
+   */
+  | { outcome: "needs_support" }
   /** 解約する契約があるのに、本人の同意（acceptForfeit: true）が届いていない */
   | { outcome: "consent_required" }
   /** 本人の顧客として集めた顧客が、DB で別の会員に紐づいている（他人の契約を解約しうる） */
@@ -187,6 +224,8 @@ export interface CloseStripeInput {
  *    （同じメールで別の会員の顧客を拾って解約するのを防ぐ。運営が確認する）
  * 2. 全サブスクを読み、終わっていない契約があってそのすべてが「解約予約済み（cancel_at_period_end=true）」で
  *    なければ、何もせず not_allowed（予約なしの active・past_due・unpaid・trialing など）
+ * 2b. 終わっていない契約に、メール検索だけで見つかった（DB でこの会員に紐づいていない）顧客のものがあれば、
+ *    何もせず needs_support（お問い合わせに案内し、運営に知らせる）
  * 3. 解約する契約があるのに同意が無ければ、何もせず consent_required
  * 4. 解約する契約を1件ずつ retrieve し直し、今も解約予約済みでなければ何もせず not_allowed
  *    （読んだ後に予約が取り消された等）
@@ -195,13 +234,15 @@ export interface CloseStripeInput {
  *    （cancellation_details.comment）を付け、Webhook が解約完了メールを送らないようにする。すでに解約済みなら成功扱い
  * 7. 読み直して、終わっていない契約・開いている Checkout が残っていないことを確かめる。残っていれば例外
  *
- * 触るのは、1 で集めた本人の顧客に紐づくサブスク・セッションだけ。
+ * 解約・失効させるのは、DB（stripe_customers / user_subscriptions）でこの会員に紐づく顧客のものだけ。
+ * メール検索で見つかった顧客は、読んで「止める側」に使うだけで、書き込みはしない。
  */
 export async function closeStripeForDeletion(
   stripe: StripeCloseLike,
   input: CloseStripeInput,
 ): Promise<CloseStripeResult> {
-  const customerIds = await collectCustomerIds(stripe, input.email, input.dbCustomerIds);
+  const linked = dbLinkedIds(input.dbCustomerIds);
+  const customerIds = await collectCustomerIds(stripe, input.email, linked);
 
   // 1) 別の会員に紐づく顧客が混ざっていないか
   const others = await input.customersOwnedByOthers([...customerIds]);
@@ -217,6 +258,10 @@ export async function closeStripeForDeletion(
       reason: classified.deletable ? "unpaid" : classified.reason,
     };
   }
+
+  // 2b) 解約してよいのは、DB でこの会員に紐づく顧客の契約だけ。メール検索だけで見つかった顧客の契約は
+  //     本人のものと確かめられない（本番はメール確認が無効で、他人のメールでも登録できる）ので、何もせず止める
+  if (hasEmailOnlyRemaining(remaining, linked)) return { outcome: "needs_support" };
 
   // 3) 同意
   if (remaining.length > 0 && input.acceptForfeit !== true) return { outcome: "consent_required" };
@@ -236,9 +281,9 @@ export async function closeStripeForDeletion(
     targets.push(sub.id);
   }
 
-  // 5) 開いている Checkout を失効させる
+  // 5) 開いている Checkout を失効させる（DB でこの会員に紐づく顧客のものだけ）
   let expiredCheckouts = 0;
-  for (const customer of customerIds) {
+  for (const customer of linked) {
     const open = await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 });
     assertComplete(open, "checkout_sessions");
     for (const session of open.data) {
@@ -274,7 +319,7 @@ export async function closeStripeForDeletion(
   if (after.some((s) => !isEndedSubscription(s))) {
     throw new EligibilityCheckError("subscriptions_remaining");
   }
-  for (const customer of customerIds) {
+  for (const customer of linked) {
     const open = await stripe.checkout.sessions.list({ customer, status: "open", limit: 100 });
     if (open.data.length > 0) throw new EligibilityCheckError("checkout_remaining");
   }

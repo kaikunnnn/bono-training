@@ -177,9 +177,29 @@ Deno.test("解約予約済み（cancel_at_period_end）だけが残る → cance
   const { stripe } = fakeStripe([
     { id: "cus_1", email: "me@example.com", subs: [{ status: "active", cancel_at_period_end: true, current_period_end: 1_800_000_000 }, { status: "canceled" }] },
   ]);
-  const r = await checkStripeEligibility(stripe, "me@example.com", []);
+  const r = await checkStripeEligibility(stripe, "me@example.com", ["cus_1"]);
   assertEquals(r.result.reason, "cancel_scheduled");
   assertEquals(r.result.cancelable, true);
+  assertEquals(r.result.needsSupport, false);
+});
+
+Deno.test("解約予約済みの契約がメール検索だけで見つかった顧客にある → cancelable でなく needsSupport", async () => {
+  const { stripe } = fakeStripe([
+    { id: "cus_legacy", email: "me@example.com", subs: [{ status: "active", cancel_at_period_end: true, current_period_end: 1_800_000_000 }] },
+  ]);
+  const r = await checkStripeEligibility(stripe, "me@example.com", []);
+  assertEquals([r.result.reason, r.result.cancelable, r.result.needsSupport], ["cancel_scheduled", false, true]);
+  // DB に紐づく顧客と、メールだけの顧客が混ざっても同じ
+  const { stripe: s2 } = fakeStripe([
+    { id: "cus_me", email: "me@example.com", subs: [{ status: "active", cancel_at_period_end: true }] },
+    { id: "cus_legacy", email: "Me@Example.com", subs: [{ status: "active", cancel_at_period_end: true }] },
+  ]);
+  const r2 = await checkStripeEligibility(s2, "me@example.com", ["cus_me"]);
+  assertEquals([r2.result.cancelable, r2.result.needsSupport], [false, true]);
+  // 予約なしの契約がメールだけの顧客にある → 今まで通り止める（お問い合わせ扱いにはしない）
+  const { stripe: s3 } = fakeStripe([{ id: "cus_legacy", email: "me@example.com", subs: [{ status: "active" }] }]);
+  const r3 = await checkStripeEligibility(s3, "me@example.com", []);
+  assertEquals([r3.result.reason, r3.result.cancelable, r3.result.needsSupport], ["active", false, false]);
 });
 
 Deno.test("指定日での解約（cancel_at だけ）や、予約なしの契約が混ざる → cancelable でない", async () => {
@@ -248,8 +268,8 @@ Deno.test("何度実行しても同じ: 2回目は解約済みなので何もせ
     { id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }] },
   ];
   const { stripe } = fakeStripe(customers);
-  assertEquals((await close(stripe, "me@example.com", [])).outcome, "done");
-  const again = await close(stripe, "me@example.com", []);
+  assertEquals((await close(stripe, "me@example.com", ["cus_me"])).outcome, "done");
+  const again = await close(stripe, "me@example.com", ["cus_me"]);
   assertEquals(again, { outcome: "done", canceledSubscriptionIds: [], expiredCheckouts: 0, customers: 1 });
 });
 
@@ -269,7 +289,7 @@ Deno.test("即時解約に失敗 → 例外（サイト側は何も消さない�
     [{ id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }] }],
     { failCancel: new Set(["sub_me"]) },
   );
-  await assertRejects(() => close(stripe, "me@example.com", []));
+  await assertRejects(() => close(stripe, "me@example.com", ["cus_me"]));
 });
 
 Deno.test("解約の応答がエラーでも、読み直して解約済みなら成功", async () => {
@@ -277,7 +297,7 @@ Deno.test("解約の応答がエラーでも、読み直して解約済みなら
     [{ id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }] }],
     { cancelErrorButCanceled: new Set(["sub_me"]) },
   );
-  assertEquals((await close(stripe, "me@example.com", [])).outcome, "done");
+  assertEquals((await close(stripe, "me@example.com", ["cus_me"])).outcome, "done");
 });
 
 Deno.test("取り切れない（has_more）ときは何もせず例外", async () => {
@@ -285,7 +305,7 @@ Deno.test("取り切れない（has_more）ときは何もせず例外", async (
     [{ id: "cus_me", email: "me@example.com", subs: [{ status: "active", cancel_at_period_end: true }] }],
     { subsHasMore: true },
   );
-  await assertRejects(() => close(stripe, "me@example.com", []));
+  await assertRejects(() => close(stripe, "me@example.com", ["cus_me"]));
   assertEquals(writes(calls), []);
 });
 
@@ -308,11 +328,11 @@ Deno.test("解約する契約があるのに同意が無い → 何もせず con
     { id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }], openCheckouts: ["cs_me"] },
   ];
   const { stripe, calls } = fakeStripe(customers);
-  assertEquals(await close(stripe, "me@example.com", [], { acceptForfeit: false }), { outcome: "consent_required" });
+  assertEquals(await close(stripe, "me@example.com", ["cus_me"], { acceptForfeit: false }), { outcome: "consent_required" });
   assertEquals(writes(calls), []);
   // 契約が無ければ同意は要らない（Checkout の失効だけ）
   const { stripe: s2 } = fakeStripe([{ id: "cus_me", email: "me@example.com", subs: [], openCheckouts: ["cs_me"] }]);
-  assertEquals((await close(s2, "me@example.com", [], { acceptForfeit: false })).outcome, "done");
+  assertEquals((await close(s2, "me@example.com", ["cus_me"], { acceptForfeit: false })).outcome, "done");
 });
 
 Deno.test("一覧で読んだ後に解約予約が取り消されていた → retrieve し直して気づき、何もせず not_allowed", async () => {
@@ -322,10 +342,56 @@ Deno.test("一覧で読んだ後に解約予約が取り消されていた → r
   const { stripe, calls } = fakeStripe(customers, {
     onRetrieve: (sub) => { sub.cancel_at_period_end = false; },
   });
-  const r = await close(stripe, "me@example.com", []);
+  const r = await close(stripe, "me@example.com", ["cus_me"]);
   assertEquals(r, { outcome: "not_allowed", reason: "active" } as unknown);
   assertEquals(writes(calls), []);
   assertEquals(customers[0].subs[0].status, "active");
+});
+
+// ---- メール検索だけで見つかった顧客（本番はメール確認が無効で、他人のメールでも登録できる） ----
+
+Deno.test("メールだけで見つかった顧客に解約予約済みの契約 → 解約も失効もせず needs_support（同意があっても）", async () => {
+  const customers: FakeCustomer[] = [
+    // 旧サイトの顧客。どの会員にも紐づいていない。第三者がこのメールで登録した想定
+    { id: "cus_legacy", email: "me@example.com", subs: [{ id: "sub_legacy", status: "active", cancel_at_period_end: true }], openCheckouts: ["cs_legacy"] },
+  ];
+  const { stripe, calls } = fakeStripe(customers);
+  assertEquals(await close(stripe, "me@example.com", [], { acceptForfeit: true }), { outcome: "needs_support" });
+  assertEquals(writes(calls), []);
+  assertEquals(customers[0].subs[0].status, "active");
+  assertEquals(customers[0].openCheckouts, ["cs_legacy"]);
+});
+
+Deno.test("DB に紐づく顧客とメールだけの顧客の両方に解約予約 → どちらも解約せず needs_support", async () => {
+  const customers: FakeCustomer[] = [
+    { id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }], openCheckouts: ["cs_me"] },
+    { id: "cus_legacy", email: "Me@Example.com", subs: [{ id: "sub_legacy", status: "active", cancel_at_period_end: true }] },
+  ];
+  const { stripe, calls } = fakeStripe(customers);
+  assertEquals(await close(stripe, "me@example.com", ["cus_me"]), { outcome: "needs_support" });
+  assertEquals(writes(calls), []);
+  assertEquals(customers[0].subs[0].status, "active");
+  assertEquals(customers[1].subs[0].status, "active");
+});
+
+Deno.test("DB に紐づく顧客の解約予約は即時解約。メールだけの顧客は解約済みの契約・Checkout があっても触らない", async () => {
+  const customers: FakeCustomer[] = [
+    { id: "cus_me", email: "me@example.com", subs: [{ id: "sub_me", status: "active", cancel_at_period_end: true }], openCheckouts: ["cs_me"] },
+    { id: "cus_legacy", email: "me@example.com", subs: [{ id: "sub_old", status: "canceled" }], openCheckouts: ["cs_legacy"] },
+  ];
+  const { stripe, calls } = fakeStripe(customers);
+  const r = await close(stripe, "me@example.com", ["cus_me"]);
+  assertEquals(r, { outcome: "done", canceledSubscriptionIds: ["sub_me"], expiredCheckouts: 1, customers: 2 });
+  assertEquals(writes(calls), ["expire:cs_me", `cancel:sub_me:false:false:${ACCOUNT_DELETION_CANCEL_COMMENT}`]);
+  assertEquals(customers[1].openCheckouts, ["cs_legacy"]);
+});
+
+Deno.test("メールだけの顧客に予約なしの契約 → 今まで通り not_allowed（読み取りで止める側には使う）", async () => {
+  const { stripe, calls } = fakeStripe([
+    { id: "cus_legacy", email: "me@example.com", subs: [{ status: "active" }] },
+  ]);
+  assertEquals(await close(stripe, "me@example.com", []), { outcome: "not_allowed", reason: "active" } as unknown);
+  assertEquals(writes(calls), []);
 });
 
 Deno.test("Webhook 用: 削除のための即時解約の印を見分ける", () => {

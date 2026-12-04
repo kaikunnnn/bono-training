@@ -1,9 +1,11 @@
 // src/app/account/delete/page.tsx — アカウント削除（rebono #219）
 import { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkDeletionEligibility } from "@/lib/account-deletion/check";
+import { notifyNeedsSupportOnce } from "@/lib/account-deletion/ops";
 import {
   SettingsBackLink,
   SettingsCard,
@@ -37,11 +39,19 @@ export default async function DeleteAccountPage() {
   }
 
   const { data: sessionData } = await supabase.auth.getSession();
+  const admin = createAdminClient();
   const eligibility = await checkDeletionEligibility({
-    admin: createAdminClient(),
+    admin,
     userId: user.id,
     accessToken: sessionData.session?.access_token ?? null,
   });
+
+  // メールアドレスだけで見つかった Stripe 顧客に解約予約済みの契約がある（本人のものと確かめられない）。
+  // 会員にはお問い合わせを案内し、運営にも知らせる（同じ会員は24時間に1回まで）
+  if (eligibility.status === "blocked" && eligibility.needsContact) {
+    const userId = user.id;
+    after(() => notifyNeedsSupportOnce(admin, userId));
+  }
 
   return (
     <SettingsPageLayout>
