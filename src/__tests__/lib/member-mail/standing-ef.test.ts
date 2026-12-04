@@ -9,16 +9,24 @@ vi.mock("server-only", () => ({}));
 import { getCampaignBlockReason, renderMail, unsubscribeHeaders } from "@/lib/member-mail/content";
 import { jstDaysBetween } from "@/lib/member-mail/dates";
 import { campaignModeOf, prepareCampaign, runSendBatch } from "@/lib/member-mail/process";
-import { ONBOARDING_DAY2_COPY, ONBOARDING_DAY5_COPY, ONBOARDING_DAY9_COPY } from "@/lib/member-mail/standing-copy";
+import {
+  ONBOARDING_DAY2_COPY,
+  ONBOARDING_DAY5_COPY,
+  ONBOARDING_DAY9_COPY,
+  RENEWAL_FIRST_3M_COPY,
+} from "@/lib/member-mail/standing-copy";
 import {
   ONBOARDING_DAY2_TARGET,
   ONBOARDING_DAY5_TARGET,
   ONBOARDING_DAY9_TARGET,
+  RENEWAL_FIRST_3M_TARGET,
   STANDING_CAP_MAX,
+  STANDING_CAP_WINDOW_DAYS,
   STANDING_MIN_GAP_DAYS,
   STANDING_TARGETS,
   isStandingDue,
   learningExclusionReason,
+  type JoinStandingTargetDefinition,
   type StandingTargetDefinition,
 } from "@/lib/member-mail/targets";
 import { FROM_OF_STANDING, STANDING_KEYS, type Campaign, type ProgressEvent, type StandingKey } from "@/lib/member-mail/types";
@@ -60,13 +68,19 @@ const COPY_OF: Record<StandingKey, { label: string; subject: string; preheader: 
   onboarding_day2: ONBOARDING_DAY2_COPY,
   onboarding_day5: ONBOARDING_DAY5_COPY,
   onboarding_day9: ONBOARDING_DAY9_COPY,
+  renewal_first_3m: RENEWAL_FIRST_3M_COPY,
 };
+
+/** 入会日から数える常設の文面（327-D〜F）。更新前の声かけ（renewal_first_3m）は更新日から数える */
+const JOIN_TARGETS = Object.values(STANDING_TARGETS).filter(
+  (d): d is JoinStandingTargetDefinition => d.anchor === "join",
+);
 
 function standingCampaign(key: StandingKey, over: Partial<Campaign> = {}): Campaign {
   const copy = COPY_OF[key];
   return approvedCampaign({
     id: `s-${key}`,
-    kind: "signup",
+    kind: STANDING_TARGETS[key].kind,
     label: copy.label,
     subject: copy.subject,
     preheader: copy.preheader,
@@ -79,10 +93,14 @@ function standingCampaign(key: StandingKey, over: Partial<Campaign> = {}): Campa
   });
 }
 
-/** 3つの常設の文面を登録し、最初の課金日時（JST）ごとに会員を入れる */
+/**
+ * 常設の文面をすべて登録し（既定。更新前の声かけも入れて、入会直後の3つの動きを変えないことを確かめる）、
+ * 最初の課金日時（JST）ごとに会員を入れる
+ */
 function seed(joins: Record<number, string>, keys: readonly StandingKey[] = STANDING_KEYS) {
   const store = new MemStore();
   store.kindModes.signup = "all";
+  store.kindModes.renewal = "all";
   store.testEmailPrefixes = [TEST_PREFIX];
   for (const key of keys) {
     const c = standingCampaign(key);
@@ -140,7 +158,7 @@ afterEach(() => {
 });
 
 describe("送る日（日本時間の日付で数える）", () => {
-  function dueDays(def: StandingTargetDefinition, joinedAt: Date): number[] {
+  function dueDays(def: JoinStandingTargetDefinition, joinedAt: Date): number[] {
     const out: number[] = [];
     for (let n = 0; n <= 16; n++) {
       if (isStandingDue(def, joinedAt, ACTIVATED, jstMorning(dayOf(n)))) out.push(n);
@@ -172,8 +190,13 @@ describe("送る日（日本時間の日付で数える）", () => {
 });
 
 describe("常設の文面どうしの間あけ（日本時間の日付で2日以上）", () => {
+  it("入会日から数える文面は3つ（327-D〜F）。ほかは更新前の声かけだけ", () => {
+    expect(JOIN_TARGETS.map((d) => d.key).sort()).toEqual(["onboarding_day2", "onboarding_day5", "onboarding_day9"]);
+    expect(STANDING_KEYS.filter((k) => STANDING_TARGETS[k].anchor !== "join")).toEqual(["renewal_first_3m"]);
+  });
+
   it("送る日の範囲が重ならず、前の範囲の最後の日と次の範囲の最初の日が2日以上あく（コードの守りは足さない）", () => {
-    const defs = Object.values(STANDING_TARGETS).sort((a, b) => a.sendOnDay - b.sendOnDay);
+    const defs = [...JOIN_TARGETS].sort((a, b) => a.sendOnDay - b.sendOnDay);
     for (let i = 1; i < defs.length; i++) {
       const prevLast = defs[i - 1].sendOnDay + defs[i - 1].catchUpDays;
       expect(defs[i].sendOnDay - prevLast, `${defs[i - 1].key} → ${defs[i].key}`).toBeGreaterThanOrEqual(STANDING_MIN_GAP_DAYS);
@@ -181,7 +204,16 @@ describe("常設の文面どうしの間あけ（日本時間の日付で2日以
   });
 
   it("3通とも上限（14日で3通）に収まる", () => {
-    expect(Object.keys(STANDING_TARGETS).length).toBeLessThanOrEqual(STANDING_CAP_MAX);
+    expect(JOIN_TARGETS.length).toBeLessThanOrEqual(STANDING_CAP_MAX);
+  });
+
+  it("更新前の声かけは、いちばん早くても入会直後の最後の文面から14日の窓より後（入会直後の3通と同じ14日に入らない）", () => {
+    // 3ヶ月プランの初回の更新日は、最初の課金日から3か月（いちばん短いのは 11/30→2/28 などの89日、±2日のずれも見込む）
+    const earliestRenewalDay = 89 - 2;
+    const earliestSendDay = earliestRenewalDay - RENEWAL_FIRST_3M_TARGET.daysBeforeRenewal;
+    const lastOnboardingDay = Math.max(...JOIN_TARGETS.map((d) => d.sendOnDay + d.catchUpDays));
+    expect(earliestSendDay - lastOnboardingDay).toBeGreaterThan(STANDING_CAP_WINDOW_DAYS);
+    expect(earliestSendDay - lastOnboardingDay).toBeGreaterThanOrEqual(STANDING_MIN_GAP_DAYS);
   });
 });
 

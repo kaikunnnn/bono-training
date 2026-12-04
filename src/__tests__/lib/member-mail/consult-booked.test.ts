@@ -52,8 +52,14 @@ function jstMorning(day: string): Date {
 function morningOf(n: number): Date {
   return jstMorning(new Date(Date.UTC(2026, 10, 20 + n)).toISOString().slice(0, 10));
 }
-const SEND_DAY: Record<StandingKey, number> = { onboarding_day2: 2, onboarding_day5: 5, onboarding_day9: 9 };
-const COPY: Record<StandingKey, { label: string; subject: string; preheader: string; body: string }> = {
+/** 入会日から数える文面だけ（更新前の声かけ renewal_first_3m はこのファイルでは扱わない） */
+const SEND_DAY: Partial<Record<StandingKey, number>> = { onboarding_day2: 2, onboarding_day5: 5, onboarding_day9: 9 };
+function sendDayOf(key: StandingKey): number {
+  const day = SEND_DAY[key];
+  if (day === undefined) throw new Error(`no send day: ${key}`);
+  return day;
+}
+const COPY: Partial<Record<StandingKey, { label: string; subject: string; preheader: string; body: string }>> = {
   onboarding_day2: ONBOARDING_DAY2_COPY,
   onboarding_day5: ONBOARDING_DAY5_COPY,
   onboarding_day9: ONBOARDING_DAY9_COPY,
@@ -63,7 +69,7 @@ function campaign(key: StandingKey): Campaign {
   return approvedCampaign({
     id: `s-${key}`,
     kind: "signup",
-    ...COPY[key],
+    ...COPY[key]!,
     standingKey: key,
     scheduledAt: ACTIVATED,
     standingMode: "all",
@@ -291,7 +297,7 @@ describe("Cal.com の webhook の鍵が無いときは count より上げない"
         store.settings.ownerUserIds = [uid(1)];
         const alerts: { counts?: Record<string, number> }[] = [];
         const deps = makeDeps(store, new FakeMail(), alerts, {
-          now: () => morningOf(SEND_DAY[key]),
+          now: () => morningOf(sendDayOf(key)),
           consultWebhookConfigured: false,
         });
         expect(await prepareCampaign(deps, store.campaigns.get(c.id)!)).toEqual({
@@ -306,7 +312,7 @@ describe("Cal.com の webhook の鍵が無いときは count より上げない"
     it(`${key}: 人数だけ出す（count）は鍵が無くても動く`, async () => {
       const { store, campaign: c } = seed(key);
       store.campaigns.get(c.id)!.standingMode = "count";
-      const deps = makeDeps(store, new FakeMail(), [], { now: () => morningOf(SEND_DAY[key]), consultWebhookConfigured: false });
+      const deps = makeDeps(store, new FakeMail(), [], { now: () => morningOf(sendDayOf(key)), consultWebhookConfigured: false });
       expect(await prepareCampaign(deps, store.campaigns.get(c.id)!)).toMatchObject({ outcome: "counted" });
     });
   }
@@ -400,7 +406,7 @@ describe("選ぶとき・送る直前に外す", () => {
       await handleCalcomEvent({ store, matcher: MATCHER }, calBody("BOOKING_CANCELLED", { uid: "bk-2", attendees: [{ email: "member2@example.invalid" }] }));
       const alerts: unknown[] = [];
       const mail = new FakeMail();
-      const deps = makeDeps(store, mail, alerts, { now: () => morningOf(SEND_DAY[key]) });
+      const deps = makeDeps(store, mail, alerts, { now: () => morningOf(sendDayOf(key)) });
       const result = await prepareCampaign(deps, c);
       expect(result).toMatchObject({ outcome: "enqueued", audience: "all", inserted: 1 });
       expect((store.counts.get(c.id) as CountSummary).excluded).toMatchObject({ consult_booked: 1 });
@@ -415,7 +421,7 @@ describe("選ぶとき・送る直前に外す", () => {
       store.campaigns.get(c.id)!.standingMode = "count";
       await book(store, "member1@example.invalid", "bk-1");
       const alerts: { counts?: Record<string, number> }[] = [];
-      const deps = makeDeps(store, new FakeMail(), alerts, { now: () => morningOf(SEND_DAY[key]) });
+      const deps = makeDeps(store, new FakeMail(), alerts, { now: () => morningOf(sendDayOf(key)) });
       const result = await prepareCampaign(deps, store.campaigns.get(c.id)!);
       expect(result).toMatchObject({ outcome: "counted" });
       expect(alerts[0].counts).toMatchObject({ candidates: 2, will_send: 1, excluded_consult_booked: 1 });
@@ -424,7 +430,7 @@ describe("選ぶとき・送る直前に外す", () => {
     it(`${key}: 書き出したあとに予約した人には、送る直前に外す（consult_booked）`, async () => {
       const { store, campaign: c } = seed(key);
       const mail = new FakeMail();
-      const deps = makeDeps(store, mail, [], { now: () => morningOf(SEND_DAY[key]) });
+      const deps = makeDeps(store, mail, [], { now: () => morningOf(sendDayOf(key)) });
       await prepareCampaign(deps, c);
       expect(store.deliveries).toHaveLength(2);
       await book(store, "member1@example.invalid", "bk-1");
@@ -437,7 +443,7 @@ describe("選ぶとき・送る直前に外す", () => {
     it(`${key}: 予約の記録が user_id だけ（アドレスが会員のものと違う）でも外す`, async () => {
       const { store, campaign: c } = seed(key);
       store.consultBookings.set("bk-z", { attendeeEmail: "other@example.invalid", userId: uid(1), status: "booked", startTime: null });
-      const deps = makeDeps(store, new FakeMail(), [], { now: () => morningOf(SEND_DAY[key]) });
+      const deps = makeDeps(store, new FakeMail(), [], { now: () => morningOf(sendDayOf(key)) });
       await prepareCampaign(deps, c);
       expect(store.deliveries.map((d) => d.userId)).toEqual([uid(2)]);
     });
@@ -446,7 +452,7 @@ describe("選ぶとき・送る直前に外す", () => {
       const { store, campaign: c } = seed(key);
       const mail = new FakeMail();
       const alerts: unknown[] = [];
-      const deps = makeDeps(store, mail, alerts, { now: () => morningOf(SEND_DAY[key]) });
+      const deps = makeDeps(store, mail, alerts, { now: () => morningOf(sendDayOf(key)) });
       store.consultBookingsUnavailable = true;
       expect(await prepareCampaign(deps, c)).toEqual({ outcome: "blocked", reason: "consult_bookings_unavailable" });
       expect(store.deliveries).toHaveLength(0);

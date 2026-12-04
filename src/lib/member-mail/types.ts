@@ -36,7 +36,7 @@ export const CATEGORY_OF_KIND: Record<MailKind, MailCategory> = {
  * 対応表（分析で読み替えるときの正）:
  *   email_weekly … 週1回のメルマガ（weekly）
  *   email_px     … comeback（しばらく来ていない人へ）
- *   email_pw     … renewal（3ヶ月プランの相談案内）
+ *   email_pw     … renewal（3ヶ月プランの相談案内。常設の文面 renewal_first_3m＝初回の更新前の声かけもこの印）
  *   email_pv     … signup（常設の文面ではない signup の回）
  *   email_pu     … winback（以前の会員へ）
  *   email_news   … news（新着・イベントのお知らせ・#366。会員に「BONOからのお知らせ」として出すので、名前を隠さない）
@@ -60,12 +60,17 @@ export const FROM_OF_KIND: Record<MailKind, string> = {
  *   onboarding_day2 … 327-D はじめの案内（入会2日後の朝）
  *   onboarding_day5 … 327-E 続きをデザインしよう（入会5日後の朝）
  *   onboarding_day9 … 327-F 30分相談の案内（入会9日後の朝）
+ *   renewal_first_3m … 3ヶ月プランの初回の更新の21日前の朝（kind=renewal。入会日ではなく更新日から数える）
  */
-export const STANDING_KEYS = ["onboarding_day2", "onboarding_day5", "onboarding_day9"] as const;
+export const STANDING_KEYS = ["onboarding_day2", "onboarding_day5", "onboarding_day9", "renewal_first_3m"] as const;
 export type StandingKey = (typeof STANDING_KEYS)[number];
 
-/** 常設の文面のリンクの印（FROM_OF_KIND より優先。D・E・F で押した記録を分けるため） */
-export const FROM_OF_STANDING: Record<StandingKey, string> = {
+/**
+ * 常設の文面のリンクの印（FROM_OF_KIND より優先。D・E・F で押した記録を分けるため）。
+ * ここに無い常設の文面は、種類の印（FROM_OF_KIND）を使う:
+ *   renewal_first_3m … email_pw（renewal の印。オーナー決定 2026-12-02。印どうしを重ねないため、ここには書かない）
+ */
+export const FROM_OF_STANDING: Partial<Record<StandingKey, string>> = {
   onboarding_day2: "email_pt",
   onboarding_day5: "email_ps",
   onboarding_day9: "email_pr",
@@ -79,6 +84,14 @@ export function isStandingKey(value: unknown): value is StandingKey {
  * 会員の「週1通まで」に数えるカテゴリ（264 §5-9: お知らせ系 ①②と相談案内を合わせて週1通）
  */
 export const WEEKLY_CAP_CATEGORIES: readonly MailCategory[] = ["notice", "comeback"];
+
+/**
+ * 「週1通まで」に数えない種類（カテゴリが WEEKLY_CAP_CATEGORIES に入っていても数えない）。
+ * renewal（3ヶ月プランの初回の更新前の声かけ）は、お知らせと同じ週でも両方送る（オーナー決定 2026-12-02）。
+ * 「今週送った人」を読む2か所（listUsersMailedSince・hasMailedSince）でこの種類の行を数えない。
+ * renewal 側も週の上限を見ない（常設の文面は週の上限を見ない）
+ */
+export const WEEKLY_CAP_EXEMPT_KINDS: readonly MailKind[] = ["renewal"];
 
 /**
  * ワンクリック（メールソフトの「配信停止」ボタン）と画面の「止める」で止める範囲。
@@ -129,7 +142,8 @@ export interface Campaign {
   closedAt?: Date | null;
   /**
    * 1回分の文面（weekly など）: 送り始めてよい時刻。
-   * 常設の文面: 仕組みを有効にした時刻。この時刻より後に入会した人だけが対象（過去の入会者にさかのぼらない）。NULL なら何もしない
+   * 常設の文面: 仕組みを有効にした時刻。この時刻より後に入会した人だけが対象（過去の入会者にさかのぼらない）。NULL なら何もしない。
+   *   ただし更新前の声かけ（renewal_first_3m）は入会日で絞らない（さかのぼる）。NULL なら何もしない、にだけ使う
    */
   scheduledAt: Date | null;
   enqueuedAt: Date | null;
@@ -159,6 +173,18 @@ export interface MemberCandidate {
   createdAt: Date | null;
   /** 今の Stripe 契約の ID（user_subscriptions.stripe_subscription_id）。常設の文面の入会日を引くのに使う */
   stripeSubscriptionId?: string | null;
+  /** 次の更新日（user_subscriptions.current_period_end。Stripe と一致を確認済み 2026-12-02）。更新前の声かけに使う */
+  currentPeriodEnd?: Date | null;
+  /** 解約の予定日（user_subscriptions.cancel_at）。値があれば解約予約中（cancel_at_period_end と同じ扱い） */
+  cancelAt?: Date | null;
+}
+
+/** public.subscriptions（live）の1行（初回の更新の判定に使う。名前・アドレスは持たない） */
+export interface ContractRow {
+  userId: string;
+  stripeSubscriptionId: string;
+  start: Date;
+  end: Date | null;
 }
 
 /**
@@ -272,6 +298,26 @@ export interface MailStore {
    * 14日で最大3通の上限に使う
    */
   countStandingMailsSince(since: Date, userIds: readonly string[]): Promise<Map<string, number>>;
+  /**
+   * 3ヶ月プラン（duration=3）の課金中の会員のうち、次の更新日（current_period_end）が [from, to) に入る人。
+   * 更新前の声かけ（renewal_first_3m）の候補。1ヶ月プランの人は候補にしない
+   */
+  listRenewalCandidates(from: Date, to: Date): Promise<MemberCandidate[]>;
+  /** userIds の人の public.subscriptions（live）の行すべて（初回の更新の判定用） */
+  listUserContracts(userIds: readonly string[]): Promise<ContractRow[]>;
+  /**
+   * 新サイトに一度でもログインしたか（auth の last_sign_in_at があるか）。getEmailAddress と同じ読み方。
+   * アカウントが無ければ false
+   */
+  hasSignedIn(userId: string): Promise<boolean>;
+  /**
+   * オーナーが個別に連絡した人（member_mail_manual_holds）のうち、連絡日（contacted_on。日本時間の日付 YYYY-MM-DD）が
+   * sinceDay 以降の人。userIds のうち当てはまる user_id だけを返す。
+   * 表が無い（マイグレーション前）・読めないときは例外を投げる（呼ぶ側が送らない側に倒す）
+   */
+  listManualHoldUserIds(userIds: readonly string[], sinceDay: string): Promise<Set<string>>;
+  /** 連絡済みの表を最後に同期した時刻（member_mail_settings.manual_holds_synced_at）。未同期なら null。読めなければ例外 */
+  getManualHoldsSyncedAt(): Promise<Date | null>;
   /** 「学んだ」の判定に使う活動ログ（userIds の、since 以降の進めた系の行だけ） */
   listProgressEvents(userIds: readonly string[], since: Date): Promise<ProgressEvent[]>;
   /** テスト用アカウントとして外すメールアドレスの頭（member_mail_settings.test_email_prefixes） */

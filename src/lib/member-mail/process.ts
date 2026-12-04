@@ -18,6 +18,8 @@
  *   承認だけならオーナーにだけ送れる（sendOwnerPreview で、その文面だけをすぐ送る）
  * - ログ・記録・通知にメールアドレスを出さない（行IDと理由コードだけ）
  * - 30分相談を予約した人（327-F・targets.ts の CONSULT_BOOKED_EXCLUDED_KEYS の文面）は、選ぶときと送る直前の両方で外す
+ * - オーナーが個別に連絡した人（targets.ts の MANUAL_HOLD_EXCLUDED_KEYS の文面）も、選ぶときと送る直前の両方で外す。
+ *   連絡済みの表が読めなければ、書き出さない・送らない
  */
 import { getCampaignBlockReason, getReleaseBlockReason, renderMail, unsubscribeHeaders } from "./content";
 import { isWithinSendWindow, jstDayStart, jstWeekStart, nextMondayEightJst } from "./dates";
@@ -28,8 +30,11 @@ import { slackCountLines, type SlackDmDeps } from "./slack-dm";
 import {
   ConsultBookingsUnavailableError,
   excludesConsultBooked,
-  isStandingDue,
+  excludesManualHold,
+  isStandingRowDue,
   isTestAccountEmail,
+  ManualHoldsUnavailableError,
+  MANUAL_HOLDS_STALE_DAYS,
   selectStandingTargets,
   selectTargets,
   standingIneligibleReason,
@@ -117,9 +122,7 @@ async function holdForCampaignMode(ctx: Ctx, campaign: Campaign, reason: string)
   const { deps, row } = ctx;
   const now = deps.now();
   if (row.audience === "all" && isStandingKey(campaign.standingKey)) {
-    const member = await deps.store.getPaidMember(row.userId);
-    const joinedAt = member?.stripeSubscriptionId ? await deps.store.getContractStart(member.stripeSubscriptionId) : null;
-    if (!isStandingDue(STANDING_TARGETS[campaign.standingKey], joinedAt, campaign.scheduledAt ?? null, now)) {
+    if (!(await isStandingRowDue(deps.store, STANDING_TARGETS[campaign.standingKey], campaign, row.userId, now))) {
       return finish(ctx, { status: "skipped", reason: "not_due" }, "skipped");
     }
   }
@@ -268,7 +271,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   const now = deps.now();
   const settings = await store.getSettings();
   if (!settings) return { outcome: "off" };
-  // 全体・種類（signup）・この文面のスイッチのいちばん弱いもの（327-E/F: 文面ごとに count → owner → all と上げられる）
+  // 全体・種類（signup / renewal）・この文面のスイッチのいちばん弱いもの（327-E/F: 文面ごとに count → owner → all と上げられる）
   const mode = effectiveMode(
     effectiveMode(settings.mode, await store.getKindMode(campaign.kind)),
     campaignModeOf(campaign),
@@ -306,6 +309,22 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   }
   if (mode === "all" && blockReason) return blockStanding(deps, campaign, blockReason);
 
+  // 連絡済みの表で外す文面: 最後に同期した時刻を読む（読めなければ書き出さない。古ければカイクンの DM に知らせる）
+  let manualHoldsNote = "";
+  if (excludesManualHold(def.key)) {
+    let syncedAt: Date | null;
+    try {
+      syncedAt = await store.getManualHoldsSyncedAt();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown";
+      console.error("[member-mail] manual holds sync read failed:", /^[a-z ]+ failed: [A-Za-z0-9_]+$/.test(message) ? message : "unknown");
+      return blockStanding(deps, campaign, "manual_holds_unavailable");
+    }
+    manualHoldsNote = manualHoldsStaleNote(syncedAt, now);
+  }
+  // 今日はじめての実行か（同期が古い知らせを1日1回にするため。saveCount の前に見る）
+  const firstRunToday = !campaign.lastCountedAt || campaign.lastCountedAt < jstDayStart(now);
+
   const testEmailPrefixes = await store.getTestEmailPrefixes();
   // 本番の送信は、テスト用アカウントの設定が空なら始めない（入れ忘れでテスト用アカウントに届かないように）
   if (mode === "all" && testEmailPrefixes.length === 0) {
@@ -334,6 +353,11 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
       console.error("[member-mail] consult bookings unavailable");
       return blockStanding(deps, campaign, "consult_bookings_unavailable");
     }
+    // 連絡済みの表が読めない。連絡済みの人に送らないよう、書き出さない
+    if (error instanceof ManualHoldsUnavailableError) {
+      console.error("[member-mail] manual holds unavailable");
+      return blockStanding(deps, campaign, "manual_holds_unavailable");
+    }
     throw error;
   }
   const count = summarize(campaign.kind, mode, blockReason === null, selection, now);
@@ -350,7 +374,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
   if (mode === "count") {
     // 今日が送る日の人がいなければ黙る（327-J。注意書きがある日は出す。止めた・失敗の知らせは別に出る）
     const slackWarning = Object.keys(slackLines).some((k) => k === "slack_not_configured" || k === "slack_unavailable");
-    if (count.candidates === 0 && testEmailPrefixes.length > 0 && !slackWarning) {
+    if (count.candidates === 0 && testEmailPrefixes.length > 0 && !slackWarning && !manualHoldsNote) {
       logEvent("counted", { campaignId: campaign.id, willSend: 0 });
       return { outcome: "counted", count };
     }
@@ -366,6 +390,7 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
       note: [
         blockReason ? `文面はまだ送れない状態です（${blockReason}）。` : "文面は承認済みです。",
         testEmailPrefixes.length === 0 ? "テスト用アカウントの設定（test_email_prefixes）が空なので、全員に送る前に入れてください。" : "",
+        manualHoldsNote,
       ].join(""),
       people: await selectionPeople(deps, selection, "送るとしたら"),
     });
@@ -382,11 +407,13 @@ export async function prepareStandingCampaign(deps: MailDeps, campaign: Campaign
     contentVersion: campaign.contentVersion,
   }));
   const inserted = rows.length > 0 ? await store.insertDeliveries(rows) : 0;
-  if (inserted > 0) {
+  // 同期が古い知らせは、送る人がいない日も1日1回は出す
+  if (inserted > 0 || (manualHoldsNote && firstRunToday)) {
     await deps.notifyOps({
       title: `今日の対象を送る準備をしました（${campaign.label}）`,
       routine: true,
       counts: { queued: inserted, ...prefixKeys("excluded_", count.excluded), ...slackLines },
+      ...(manualHoldsNote ? { note: manualHoldsNote } : {}),
       people: await selectionPeople(deps, selection, "送る"),
     });
   }
@@ -460,6 +487,16 @@ async function notifyReleasedButHeld(deps: MailDeps, campaign: Campaign, mode: M
     note: releasedButHeldNote(campaign, mode, deps.now()),
   });
   logEvent("released_but_held", { campaignId: campaign.id, mode });
+}
+
+/**
+ * 連絡済みの表（member_mail_manual_holds）の同期が古い（MANUAL_HOLDS_STALE_DAYS 日以上前・一度も同期していない）ときの知らせ。
+ * 新しければ空文字
+ */
+export function manualHoldsStaleNote(syncedAt: Date | null, now: Date): string {
+  if (syncedAt && now.getTime() - syncedAt.getTime() < MANUAL_HOLDS_STALE_DAYS * DAY_MS) return "";
+  const last = syncedAt ? `最後の同期は ${jstDateTimeLabel(syncedAt)}（日本時間）です。` : "まだ一度も同期していません。";
+  return `連絡済みの同期が古いです（${MANUAL_HOLDS_STALE_DAYS}日以上前）。${last}scripts/member-mail/sync-manual-holds.ts を実行してください。`;
 }
 
 async function blockStanding(deps: MailDeps, campaign: Campaign, reason: string): Promise<PrepareResult> {
@@ -629,6 +666,11 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
         now: deps.now(),
       });
     } catch (error) {
+      // 連絡済みの表が読めないときも送らない（相談の予約と同じ扱い）
+      if (error instanceof ManualHoldsUnavailableError) {
+        console.error("[member-mail] manual holds unavailable");
+        return backToQueue(ctx, "manual_holds_unavailable", "paused", new Date(deps.now().getTime() + THROTTLE_RETRY_MS));
+      }
       if (!(error instanceof ConsultBookingsUnavailableError)) throw error;
       // 相談の予約が読めないときは送らない。あとで送る日の範囲を過ぎれば not_due で終わる
       console.error("[member-mail] consult bookings unavailable");

@@ -484,4 +484,118 @@ describe.skipIf(!ENABLED)("ローカルDB実テーブル（会員メール）", 
     const rpc = await anon.rpc("member_mail_consult_booked_user_ids", { p_user_ids: userIds });
     expect(rpc.error).not.toBeNull();
   });
+
+  it("連絡済みの表（renewal_first_3m）: 日付で絞って読む・同期した時刻・anon からは読めない・会員を消すと行も消える", async () => {
+    // 行は afterAll でユーザーを消すと外部キー（ON DELETE CASCADE）で消える
+    const ins = await admin.from("member_mail_manual_holds").upsert(
+      [
+        { user_id: userIds[0], contacted_on: "2026-11-15" },
+        { user_id: userIds[1], contacted_on: "2026-11-14" },
+      ],
+      { onConflict: "user_id" },
+    );
+    expect(ins.error).toBeNull();
+    expect(await store.listManualHoldUserIds(userIds, "2026-11-15")).toEqual(new Set([userIds[0]]));
+    const before = await store.getManualHoldsSyncedAt();
+    await admin.from("member_mail_settings").update({ manual_holds_synced_at: "2026-12-14T00:00:00Z" }).eq("id", 1);
+    expect(await store.getManualHoldsSyncedAt()).toEqual(new Date("2026-12-14T00:00:00Z"));
+    await admin.from("member_mail_settings").update({ manual_holds_synced_at: before ? before.toISOString() : null }).eq("id", 1);
+
+    const anon = createClient(URL, ANON, { auth: { persistSession: false } });
+    const read = await anon.from("member_mail_manual_holds").select("user_id").limit(1);
+    expect(read.error !== null || (read.data ?? []).length === 0).toBe(true);
+    const write = await anon.from("member_mail_manual_holds").insert({ user_id: userIds[2], contacted_on: "2026-12-01" });
+    expect(write.error).not.toBeNull();
+  });
+
+  it("課金中の会員の問い合わせで cancel_at・current_period_end が返る。更新前の声かけの候補・契約の行・ログインの有無", async () => {
+    const periodEnd = "2027-01-05T01:00:00.000Z";
+    const cancelAt = "2027-01-05T01:00:00.000Z";
+    const up = await admin
+      .from("user_subscriptions")
+      .update({ duration: 3, current_period_end: periodEnd, cancel_at: cancelAt })
+      .eq("user_id", userIds[0])
+      .eq("environment", "live");
+    expect(up.error).toBeNull();
+    const sub = await admin.from("subscriptions").insert({
+      user_id: userIds[0],
+      stripe_subscription_id: `sub_localdb_${RUN}_0`,
+      start_timestamp: "2026-10-05T01:00:00Z",
+      end_timestamp: periodEnd,
+      environment: "live",
+    });
+    expect(sub.error).toBeNull();
+    try {
+      const m = await store.getPaidMember(userIds[0]);
+      expect(m).toMatchObject({ duration: 3, currentPeriodEnd: new Date(periodEnd), cancelAt: new Date(cancelAt) });
+      const all = await store.listPaidMembers();
+      expect(all.find((x) => x.userId === userIds[0])).toMatchObject({ currentPeriodEnd: new Date(periodEnd), cancelAt: new Date(cancelAt) });
+      // 候補: 3ヶ月・更新日が [from, to) の人だけ（1ヶ月の会員2は入らない・範囲の外なら入らない）
+      const inWindow = await store.listRenewalCandidates(new Date("2027-01-03T00:00:00Z"), new Date("2027-01-06T00:00:00Z"));
+      expect(inWindow.map((x) => x.userId).filter((id) => userIds.includes(id))).toEqual([userIds[0]]);
+      const outside = await store.listRenewalCandidates(new Date("2027-01-05T01:00:01Z"), new Date("2027-01-06T00:00:00Z"));
+      expect(outside.map((x) => x.userId)).not.toContain(userIds[0]);
+      // 契約の行（user_id で読む）
+      expect(await store.listUserContracts(userIds)).toContainEqual({
+        userId: userIds[0],
+        stripeSubscriptionId: `sub_localdb_${RUN}_0`,
+        start: new Date("2026-10-05T01:00:00Z"),
+        end: new Date(periodEnd),
+      });
+      // 管理の API で作っただけのアカウントは、一度もログインしていない
+      expect(await store.hasSignedIn(userIds[0])).toBe(false);
+      expect(await store.hasSignedIn(randomUUID())).toBe(false);
+    } finally {
+      await admin.from("subscriptions").delete().eq("stripe_subscription_id", `sub_localdb_${RUN}_0`);
+      await admin
+        .from("user_subscriptions")
+        .update({ duration: 1, current_period_end: null, cancel_at: null })
+        .eq("user_id", userIds[0])
+        .eq("environment", "live");
+    }
+  });
+
+  it("週1通の上限: kind=renewal の送信記録は数えず、kind=comeback は数える（listUsersMailedSince・hasMailedSince）", async () => {
+    const mk = async (kind: string) => {
+      const { data, error } = await admin
+        .from("member_mail_campaigns")
+        .insert({ kind, label: `localdb-${kind}-${RUN}`, subject: "件名", body: "本文" })
+        .select("id")
+        .single();
+      if (error) throw error;
+      return data.id as string;
+    };
+    const renewalCampaign = await mk("renewal");
+    const comebackCampaign = await mk("comeback");
+    const sendingAt = new Date(Date.now() - 60_000).toISOString();
+    const row = (campaignId: string, userId: string, kind: string) => ({
+      campaign_id: campaignId,
+      user_id: userId,
+      kind,
+      category: "comeback",
+      audience: "all",
+      content_version: 1,
+      status: "sent",
+      sending_at: sendingAt,
+      sent_at: sendingAt,
+    });
+    try {
+      const ins = await admin
+        .from("member_mail_deliveries")
+        .insert([row(renewalCampaign, userIds[0], "renewal"), row(comebackCampaign, userIds[1], "comeback")]);
+      expect(ins.error).toBeNull();
+      const since = new Date(Date.now() - 10 * 60_000);
+      const other = randomUUID();
+      const mailed = await store.listUsersMailedSince(since, ["notice", "comeback"], other);
+      expect(mailed.has(userIds[0])).toBe(false);
+      expect(mailed.has(userIds[1])).toBe(true);
+      expect(await store.hasMailedSince(userIds[0], since, ["notice", "comeback"], other)).toBe(false);
+      expect(await store.hasMailedSince(userIds[1], since, ["notice", "comeback"], other)).toBe(true);
+      // 1日の通数には renewal も数える（変えていない）
+      expect(await store.countSentSince(since)).toBeGreaterThanOrEqual(2);
+    } finally {
+      await admin.from("member_mail_deliveries").delete().in("campaign_id", [renewalCampaign, comebackCampaign]);
+      await admin.from("member_mail_campaigns").delete().in("id", [renewalCampaign, comebackCampaign]);
+    }
+  });
 });
