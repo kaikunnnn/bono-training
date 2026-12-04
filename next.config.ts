@@ -57,11 +57,26 @@ const nextConfig: NextConfig = {
       ],
     };
   },
+  // #383 /materials の HTML 本体は Route Handler が登録簿のパスを変数で読むため、
+  // 自動の追跡に漏れないよう明示して本番サーバーに載せる（HTMLだけ。スクショのPNG等は載せない）
+  outputFileTracingIncludes: {
+    "/materials/\\[slug\\]/\\[file\\]": [
+      "./src/content/materials/ai-research-ui/hanaso-signup.html",
+      "./src/content/materials/ai-research-ui/hanaso-signup-after.html",
+      "./src/content/materials/hanaso-signup/owner.html",
+    ],
+  },
   async redirects() {
     return [
       // /settings は /account の旧入口（#258）。page.tsx の redirect() はルート loading.tsx の
       // ストリーミングで 200＋埋め込みリダイレクトになるため、描画前に返るここで 308 にする
       { source: "/settings", destination: "/account", permanent: true },
+      // #383 ハナソ新規登録の試作品は /labs から /materials（会員向け・版の切り替えつき）へ移した
+      {
+        source: "/labs/hanaso-signup/:path*",
+        destination: "/materials/hanaso-signup?v=owner",
+        permanent: false,
+      },
       // 数字改善チャレンジ（#252）: 構成変更前のURLを新しいURLへ。以後のURLは固定する
       ...[
         ["overview", "step0-overview"],
