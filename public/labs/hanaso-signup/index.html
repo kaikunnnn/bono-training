@@ -230,9 +230,10 @@ p{margin:0}
 
 /* ===== 準備中 ===== */
 #s-start{background:linear-gradient(143deg,#1f6f78 8.5%,#164f57 91.5%);align-items:center;justify-content:center;color:#fff}
-.orb{width:93px;height:93px;border-radius:46.5px;margin-bottom:24px;animation:pulse 1.4s ease-in-out infinite}
-@keyframes pulse{50%{transform:scale(.9);opacity:.75}}
-@media (prefers-reduced-motion:reduce){ .orb{animation:none} }
+.orb{width:93px;height:93px;border-radius:46.5px;margin-bottom:24px;display:grid;place-items:center}
+.spinner{transform:rotate(-132deg);animation:spin .9s linear infinite}
+@keyframes spin{from{transform:rotate(-132deg)}to{transform:rotate(228deg)}}
+@media (prefers-reduced-motion:reduce){ .spinner{animation-duration:2.4s} }
 #s-start .h1{color:#fff;margin-bottom:8px}
 #s-start p{font-size:15px;line-height:23.25px;color:rgba(255,255,255,.75)}
 
@@ -513,7 +514,7 @@ p{margin:0}
 
     <!-- 11. 準備中 -->
     <section class="screen" id="s-start" data-name="準備中" hidden>
-      <div class="orb glass" aria-hidden="true"></div>
+      <div class="orb glass" aria-hidden="true"><img class="spinner" src="/labs/hanaso-signup/assets/spinner.svg" width="40" height="40" alt=""></div>
       <h2 class="h1">準備しています…</h2>
       <p role="status">おすすめの投稿を集めています</p>
     </section>
