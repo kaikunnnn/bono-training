@@ -105,10 +105,12 @@ PR #307 の後のコードは `_shared/supabase-keys.ts` を通してキーを�
   - src/lib/services/web-push-send.ts
   - src/lib/slack-member-sync/store.ts
   - src/lib/slack-welcome/store.ts
+  - src/lib/acquisition/store.ts（12/3 に追加。#378 の登録・決済ボタン時点の経路の記録）
 
 ### サイト以外（オーナーの Mac で動くもの）
 
 - scripts/news-mail（11/6 以降に追加）: `~/Library/Application Support/BONOAnalytics/news-mail.env` の `SUPABASE_SERVICE_ROLE_KEY` を読む。このファイルにはすでに新しい secret キー（`sb_secret_`）が入っているので、差し替えは不要。5章で先頭が `sb_secret_` のままかだけ確認する
+- scripts/member-mail/sync-manual-holds.ts（12/3 に追加）: news-mail.env と同じファイルの `SUPABASE_SERVICE_ROLE_KEY` を読む（すでに `sb_secret_`）。差し替え不要
 - scripts/fix-book-lending-contamination.ts: 単発の修復スクリプト。**キーを `Authorization: Bearer` と `apikey` の両方に直接入れている**（173〜174 行）。新しい secret キーは「apikey と同じ値なら Authorization に入れてもよい」ので両方に同じ値を入れれば通る見込みだが未確認。使うときは手元の環境変数に新しい値を渡し、まず読み取りだけで試す
 - ローカルの `.env.local`: 本番の値を入れているなら差し替える（ローカル Supabase 向けなら対象外）
 
