@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import QuestionsPage from "./page";
 import { RelatedThreadsSection } from "@/components/questions/RelatedThreadsSection";
 import {
-  getQuestionList,
+  getQuestionListPage,
   getRecentQuestions,
   getRelatedQuestions,
 } from "@/lib/services/questions";
@@ -11,7 +11,7 @@ import { getCurrentUser, getSubscriptionStatus } from "@/lib/subscription";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/services/questions", () => ({
-  getQuestionList: vi.fn(),
+  getQuestionListPage: vi.fn(),
   getRecentQuestions: vi.fn(),
   getRelatedQuestions: vi.fn(),
 }));
@@ -49,11 +49,14 @@ describe("questions performance contracts", () => {
     expect(elements.some(
       (element) => element.type === "h1" && element.props.children === "みんなの掲示板"
     )).toBe(true);
-    expect(getQuestionList).not.toHaveBeenCalled();
+    expect(getQuestionListPage).not.toHaveBeenCalled();
   });
 
   it("renders populated list data without waiting for subscription access", async () => {
-    vi.mocked(getQuestionList).mockResolvedValue([
+    vi.mocked(getQuestionListPage).mockResolvedValue({
+      hasMore: false,
+      nextCursor: null,
+      items: [
       {
         question: {
           _id: "question-1",
@@ -64,8 +67,9 @@ describe("questions performance contracts", () => {
         reactionCounts: { cheer: 0, thanks: 0, insight: 0 },
         lastActivityAt: "2026-09-24T00:00:00.000Z",
         recentCommenters: [],
-      } as Awaited<ReturnType<typeof getQuestionList>>[number],
-    ]);
+      } as Awaited<ReturnType<typeof getQuestionListPage>>["items"][number],
+      ],
+    });
 
     const list = descendants(QuestionsPage()).find(
       element => typeof element.type === "function" && element.type.name === "QuestionListContent"
@@ -73,7 +77,7 @@ describe("questions performance contracts", () => {
     expect(list).toBeDefined();
     await (list!.type as () => Promise<ReactNode>)();
 
-    expect(getQuestionList).toHaveBeenCalledWith({ limit: 6 });
+    expect(getQuestionListPage).toHaveBeenCalledWith({ limit: 6 });
     expect(getSubscriptionStatus).not.toHaveBeenCalled();
     expect(getCurrentUser).not.toHaveBeenCalled();
   });

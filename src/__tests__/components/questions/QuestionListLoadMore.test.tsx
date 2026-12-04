@@ -25,6 +25,16 @@ function item(id: string): QuestionListItem {
   };
 }
 
+const CURSOR0 = {
+  lastActivityAt: "2026-09-01T00:00:00.000Z",
+  publishedAt: "2026-09-01T00:00:00.000Z",
+  id: "q-2",
+};
+
+function cursor(id: string) {
+  return { lastActivityAt: "2026-08-01T00:00:00Z", publishedAt: "2026-08-01T00:00:00Z", id };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -40,7 +50,7 @@ afterEach(() => {
 
 describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
   it("続きがなければボタンを出さない", () => {
-    render(<QuestionListLoadMore initialIds={["a"]} initialHasMore={false} />);
+    render(<QuestionListLoadMore initialIds={["a"]} initialHasMore={false} initialCursor={null} />);
     expect(screen.queryByRole("button", { name: "もっと見る" })).toBeNull();
   });
 
@@ -50,7 +60,7 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({ ok: true, items: [item("q-9")], hasMore: false, nextCursor: null });
 
-    render(<QuestionListLoadMore initialIds={["q-1", "q-2"]} initialHasMore />);
+    render(<QuestionListLoadMore initialIds={["q-1", "q-2"]} initialHasMore initialCursor={CURSOR0} />);
     const button = screen.getByRole("button", { name: "もっと見る" });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -58,7 +68,7 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
     expect(getOlderQuestions).toHaveBeenCalledTimes(1);
     expect(getOlderQuestions).toHaveBeenLastCalledWith({
       excludeIds: ["q-1", "q-2"],
-      cursor: null,
+      cursor: CURSOR0,
       limit: 10,
     });
 
@@ -67,7 +77,7 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
       // 初回表示と同じIDが紛れても二重に出さない
       items: [item("q-7"), item("q-1"), item("q-8")],
       hasMore: true,
-      nextCursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-8" },
+      nextCursor: cursor("q-8"),
     });
     await screen.findByText("スレッド q-7");
     expect(screen.queryByText("スレッド q-1")).toBeNull();
@@ -77,7 +87,7 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
     await screen.findByText("スレッド q-9");
     expect(getOlderQuestions).toHaveBeenLastCalledWith({
       excludeIds: ["q-1", "q-2"],
-      cursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-8" },
+      cursor: cursor("q-8"),
       limit: 10,
     });
 
@@ -93,13 +103,13 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
         ok: true,
         items: [item("q-7")],
         hasMore: true,
-        nextCursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+        nextCursor: cursor("q-7"),
       })
       .mockResolvedValueOnce({ ok: false, error: "x" })
       .mockRejectedValueOnce(new Error("network"))
       .mockResolvedValueOnce({ ok: true, items: [item("q-8")], hasMore: false, nextCursor: null });
 
-    render(<QuestionListLoadMore initialIds={["q-1"]} initialHasMore />);
+    render(<QuestionListLoadMore initialIds={["q-1"]} initialHasMore initialCursor={CURSOR0} />);
     fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
     await screen.findByText("スレッド q-7");
 
@@ -115,7 +125,7 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
     await screen.findByText("スレッド q-8");
     // 再試行も同じカーソルから
     expect(vi.mocked(getOlderQuestions).mock.calls[3][0]).toMatchObject({
-      cursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+      cursor: cursor("q-7"),
     });
     expect(screen.queryByRole("alert")).toBeNull();
     spy.mockRestore();
@@ -127,13 +137,13 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
         ok: true,
         items: [item("q-7")],
         hasMore: true,
-        nextCursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+        nextCursor: cursor("q-7"),
       })
       .mockResolvedValueOnce({ ok: true, items: [item("q-8")], hasMore: false, nextCursor: null });
 
     const first = render(
       <div>
-        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore />
+        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore initialCursor={CURSOR0} />
       </div>
     );
     fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
@@ -145,20 +155,20 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
     // 戻ってきた（同じ初回表示で再マウント）
     render(
       <div>
-        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore />
+        <QuestionListLoadMore initialIds={["q-1"]} initialHasMore initialCursor={CURSOR0} />
       </div>
     );
     await screen.findByText("スレッド q-7");
     fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
     await screen.findByText("スレッド q-8");
     expect(vi.mocked(getOlderQuestions).mock.calls[1][0]).toMatchObject({
-      cursor: { publishedAt: "2026-08-01T00:00:00Z", id: "q-7" },
+      cursor: cursor("q-7"),
     });
   });
 
   it("初回表示が変わっていたら保存した状態は使わない", async () => {
     window.sessionStorage.setItem(
-      "bono:questions:load-more:v1",
+      "bono:questions:load-more:v2",
       JSON.stringify({
         key: "old-1",
         savedAt: Date.now(),
@@ -168,9 +178,9 @@ describe("QuestionListLoadMore（掲示板のもっと見る）", () => {
         scrollY: 0,
       })
     );
-    render(<QuestionListLoadMore initialIds={["new-1"]} initialHasMore />);
+    render(<QuestionListLoadMore initialIds={["new-1"]} initialHasMore initialCursor={CURSOR0} />);
     await waitFor(() =>
-      expect(window.sessionStorage.getItem("bono:questions:load-more:v1")).toBeNull()
+      expect(window.sessionStorage.getItem("bono:questions:load-more:v2")).toBeNull()
     );
     expect(screen.queryByText("スレッド q-7")).toBeNull();
     expect(screen.getByRole("button", { name: "もっと見る" })).not.toBeNull();

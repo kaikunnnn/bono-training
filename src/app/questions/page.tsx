@@ -1,6 +1,6 @@
 import { cache, Suspense } from "react";
 import { Card, CardContent } from "@/components/ui/card";
-import { getQuestionList } from "@/lib/services/questions";
+import { getQuestionListPage } from "@/lib/services/questions";
 import { getCurrentUser, getSubscriptionStatus } from "@/lib/subscription";
 import { PostQuestionButton } from "@/components/questions/PostQuestionButton";
 import { QuestionCard } from "@/components/questions/QuestionCard";
@@ -33,7 +33,7 @@ export const metadata = {
 
 /**
  * 初回は読み込み速度優先で最新6件のみ表示（新規コメントで浮上）。#140
- * 7件目以降は「もっと見る」で公開日の新しい順に読み足す（QuestionListLoadMore）。
+ * 7件目以降も同じ並び順（新しくコメントが付いた順）のまま「もっと見る」で読み足す（QuestionListLoadMore・#382）。
  */
 const LIST_LIMIT = 6;
 
@@ -81,8 +81,8 @@ async function EmptyQuestionAction() {
 }
 
 async function QuestionListContent() {
-  const items = await traceServerStep("questions.list.data", () =>
-    getQuestionList({ limit: LIST_LIMIT })
+  const { items, hasMore, nextCursor } = await traceServerStep("questions.list.data", () =>
+    getQuestionListPage({ limit: LIST_LIMIT })
   );
 
   return (
@@ -100,7 +100,8 @@ async function QuestionListContent() {
       {items.length > 0 && (
         <QuestionListLoadMore
           initialIds={items.map((item) => item.question._id)}
-          initialHasMore={items.length >= LIST_LIMIT}
+          initialHasMore={hasMore}
+          initialCursor={nextCursor}
         />
       )}
 

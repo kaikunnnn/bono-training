@@ -14,10 +14,12 @@ import {
 export const LOAD_MORE_PAGE_SIZE = 10;
 
 interface QuestionListLoadMoreProps {
-  /** 初回表示（最新6件・浮上ソート）で出しているスレッドID。続きからは除く */
+  /** 初回表示（新しくコメントが付いた順の先頭6件）で出しているスレッドID。続きからは除く */
   initialIds: string[];
-  /** 初回表示の続きがありそうか（初回が上限件数ちょうどなら true） */
+  /** 初回表示の続きがあるか（サーバーで並び順の一覧から判定済み） */
   initialHasMore: boolean;
+  /** 最初の表示の最後のスレッドの位置。「もっと見る」はここから続ける */
+  initialCursor: OlderQuestionsCursor | null;
 }
 
 type Status = "idle" | "loading" | "error";
@@ -27,7 +29,7 @@ type Status = "idle" | "loading" | "error";
  * 戻ってきたときに復元する（戻ると6件に戻ってしまい、また押し直しになるのを防ぐ）。
  * 読み書きはすべて try/catch（プライベートモード等で使えなくても普通に動く）。
  */
-const RESTORE_STORAGE_KEY = "bono:questions:load-more:v1";
+const RESTORE_STORAGE_KEY = "bono:questions:load-more:v2";
 /** これより古い保存は使わない（一覧の中身が変わっている可能性が高いため） */
 const RESTORE_MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -64,7 +66,7 @@ function writeSavedState(state: SavedState) {
 }
 
 /**
- * 掲示板一覧の「もっと見る」。初回の6件の下に、残りのスレッドを公開日の新しい順で
+ * 掲示板一覧の「もっと見る」。初回の6件の下に、同じ並び順（新しくコメントが付いた順）のまま残りを
  * 10件ずつ読み足す。あとから入った会員でも過去のスレッドを全部さかのぼれるようにする。
  *
  * - 読み込み中はボタンを無効化し、ref でも二重実行を止める（連打・ダブルクリック対策）
@@ -74,12 +76,13 @@ function writeSavedState(state: SavedState) {
 export function QuestionListLoadMore({
   initialIds,
   initialHasMore,
+  initialCursor,
 }: QuestionListLoadMoreProps) {
   const [items, setItems] = useState<QuestionListItem[]>([]);
   const [hasMore, setHasMore] = useState(initialHasMore);
   const [status, setStatus] = useState<Status>("idle");
   const [loadedOnce, setLoadedOnce] = useState(false);
-  const cursorRef = useRef<OlderQuestionsCursor | null>(null);
+  const cursorRef = useRef<OlderQuestionsCursor | null>(initialCursor);
   const inFlightRef = useRef(false);
   const seenIdsRef = useRef<Set<string>>(new Set(initialIds));
   const containerRef = useRef<HTMLDivElement>(null);

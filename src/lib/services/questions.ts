@@ -9,6 +9,13 @@ import type { Question, QuestionCategory } from "@/types/sanity";
 import { adjustBoardUserStats } from "@/lib/questions/board-user-stats";
 import { createNotification } from "@/lib/services/notifications-create";
 import { traceServerStep } from "@/lib/performance/server-trace";
+import { getLatestCommentTimes } from "@/lib/questions/latest-comment-times";
+import {
+  buildActivityOrder,
+  pickActivityPage,
+  type ActivityCursor,
+  type ActivityEntry,
+} from "@/lib/questions/activity-order-utils";
 
 // ============================================
 // 型定義
@@ -58,23 +65,6 @@ export interface QuestionListItem {
 // Sanity 読み取り
 // ============================================
 
-/**
- * 質問一覧 + コメント数 + スタンプ集計を取得。
- *
- * ※ コメント数とスタンプは Supabase の View から IN クエリで取得（N+1回避）
- * ※ 並び順は「新着コメントでの浮上」を実現するため
- *   last_activity = max(publishedAt, そのスレッドの最新コメント created_at) の降順。
- *   Sanity から候補を多め（最大 CANDIDATE_POOL 件）に取得 → コメント最新時刻を IN クエリで集計 →
- *   last_activity でソート → 上位 limit 件を返す。専用ビューは作らない（migration 不要）。
- *
- * @param params.limit 最終的に返す件数（デフォルト 20）。互換のため意味は「返す件数」。
- */
-// 表示は最新6件。候補プールはSanity取得＋Supabase集計の転送量に直結するため 20 に抑える（#153）。
-// トレードオフ: last_activity（新着コメント）で浮上させる仕様上、
-// 「publishedAt が候補21件目以降の古いスレッドに新規コメントが付いた」場合、
-// そのスレッドが本来上位に浮上すべきでも候補に入らず取りこぼす可能性がわずかに増える。
-// 表示6件に対し20件の候補があれば実運用上の浮上は十分カバーできると判断（#153）。
-const CANDIDATE_POOL = 20;
 
 /** カード用の共通 projection（QuestionListItem 生成に必要なフィールドを揃える） */
 // questionContent はカードでは extractPreviewText で先頭4行しか使わないため、
@@ -199,38 +189,94 @@ async function buildListItems(questions: Question[]): Promise<QuestionListItem[]
   });
 }
 
+// ============================================
+// 一覧（新しくコメントが付いた順）と「もっと見る」（#382）
+// ============================================
+
+/** 一覧のページ（最初の表示・もっと見るの共通） */
+export interface QuestionListPage {
+  items: QuestionListItem[];
+  hasMore: boolean;
+  nextCursor: OlderQuestionsCursor | null;
+}
+
+/**
+ * 全スレッドの並び順（新しくコメントが付いた順）を作る。
+ *
+ * - Sanity からは全スレッドの _id と publishedAt だけを取る（本文は取らないので軽い）。
+ * - 最新コメント時刻は service_role で読む（ログインしていない人にも同じ順で見せるため。
+ *   返すのは時刻だけ。latest-comment-times.ts 参照）。2つは並列で取る。
+ * - 以前（#140/#153）は「公開日の新しい20件」を候補にしていたため、21件目より古いスレッドは
+ *   コメントが付いても上がってこなかった。全件の並び順を作るのでその取りこぼしもなくなる。
+ */
+async function getActivityOrder(params: {
+  categorySlug?: string;
+  useCdn: boolean;
+}): Promise<ActivityEntry[]> {
+  const categoryFilter = params.categorySlug
+    ? `&& category->slug.current == $categorySlug`
+    : "";
+  const client = params.useCdn ? getCdnClient() : getClient();
+  const [questions, latestCommentAt] = await Promise.all([
+    traceServerStep("questions.list.cms", () =>
+      client.fetch<Array<{ _id: string; publishedAt?: string | null }>>(
+        `*[_type == "question" ${categoryFilter}]{_id, publishedAt}`,
+        params.categorySlug ? { categorySlug: params.categorySlug } : {},
+        { next: { revalidate: 60, tags: ["questions"] } },
+      ),
+    ),
+    traceServerStep("questions.list.activity", () => getLatestCommentTimes()),
+  ]);
+  return buildActivityOrder(questions, latestCommentAt);
+}
+
+/** 並び順で選んだスレッドのカード用データを取り、その順番のまま QuestionListItem にする */
+async function loadPageItems(
+  entries: ActivityEntry[],
+  useCdn: boolean,
+): Promise<QuestionListItem[]> {
+  if (entries.length === 0) return [];
+  const client = useCdn ? getCdnClient() : getClient();
+  const cards = await traceServerStep("questions.list.cards", () =>
+    client.fetch<Question[]>(
+      `*[_type == "question" && _id in $ids]${QUESTION_CARD_PROJECTION}`,
+      { ids: entries.map((entry) => entry.id) },
+      { next: { revalidate: 60, tags: ["questions"] } },
+    ),
+  );
+  const byId = new Map(cards.map((card) => [card._id, card]));
+  const ordered = entries
+    .map((entry) => byId.get(entry.id))
+    .filter((card): card is Question => Boolean(card));
+  const items = await buildListItems(ordered);
+  // 並び順に使った時刻をそのまま持たせる（非会員はコメント集計が0行のため buildListItems では公開日になる）
+  const activity = new Map(entries.map((entry) => [entry.id, entry.lastActivityAt]));
+  return items.map((item) => ({
+    ...item,
+    lastActivityAt: activity.get(item.question._id) ?? item.lastActivityAt,
+  }));
+}
+
+/**
+ * 掲示板一覧の最初の表示（新しくコメントが付いた順の先頭 limit 件）と、続きの有無・カーソル。
+ */
+export async function getQuestionListPage(params?: {
+  categorySlug?: string;
+  limit?: number;
+}): Promise<QuestionListPage> {
+  const limit = Math.min(Math.max(params?.limit ?? 20, 1), 100);
+  const order = await getActivityOrder({ categorySlug: params?.categorySlug, useCdn: false });
+  const page = pickActivityPage(order, { limit });
+  const items = await loadPageItems(page.entries, false);
+  return { items, hasMore: page.hasMore, nextCursor: page.nextCursor };
+}
+
+/** 互換用: 先頭 limit 件だけを返す（/dev/questions-list-before などが使う） */
 export async function getQuestionList(params?: {
   categorySlug?: string;
   limit?: number;
 }): Promise<QuestionListItem[]> {
-  const limit = Math.min(Math.max(params?.limit ?? 20, 1), 100);
-  const categoryFilter = params?.categorySlug
-    ? `&& category->slug.current == $categorySlug`
-    : "";
-
-  // 浮上ソートのため候補を多めに取得してから JS 側で並べ替える
-  const sanityQuery = `*[_type == "question" ${categoryFilter}] | order(publishedAt desc)[0...${CANDIDATE_POOL}]${QUESTION_CARD_PROJECTION}`;
-
-  const questions = await traceServerStep(
-    "questions.list.cms",
-    () => getClient().fetch<Question[]>(
-      sanityQuery,
-      params?.categorySlug ? { categorySlug: params.categorySlug } : {},
-      { next: { revalidate: 60, tags: ["questions"] } },
-    ),
-  );
-
-  const items = await buildListItems(questions);
-
-  // last_activity 降順（ISO 文字列は辞書順 = 時系列順）。同着は publishedAt 降順で安定化。
-  items.sort((a, b) => {
-    if (a.lastActivityAt !== b.lastActivityAt) {
-      return a.lastActivityAt < b.lastActivityAt ? 1 : -1;
-    }
-    return (a.question.publishedAt ?? "") < (b.question.publishedAt ?? "") ? 1 : -1;
-  });
-
-  return items.slice(0, limit);
+  return (await getQuestionListPage(params)).items;
 }
 
 /**
@@ -260,11 +306,7 @@ export async function getRelatedQuestions(params: {
   return buildListItems(questions);
 }
 
-// ============================================
-// 一覧の「もっと見る」（過去スレッドのさかのぼり）
-// ============================================
-
-/** 「もっと見る」1回で読み込む件数の上限・既定値 */
+// 「もっと見る」1回で読み込む件数の上限・既定値
 const OLDER_PAGE_MAX = 20;
 const OLDER_PAGE_DEFAULT = 10;
 /** 一覧の初回表示で出しているIDの数（6件）より十分大きい上限。改ざんされた巨大配列を弾く */
@@ -272,42 +314,37 @@ const OLDER_EXCLUDE_MAX = 50;
 /** Sanity の _id として許す文字（英数・._-。drafts. 等も含む） */
 const SANITY_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
-export interface OlderQuestionsCursor {
-  /** 直前に読み込んだ最後のスレッドの publishedAt（Sanity に保存された文字列そのまま） */
-  publishedAt: string;
-  /** 同じ publishedAt が並んだときの順序決め用 */
-  id: string;
-}
+/** 「もっと見る」の続き位置（最後に表示したスレッドの並び順のキー） */
+export type OlderQuestionsCursor = ActivityCursor;
 
 export type OlderQuestionsResult =
-  | {
-      ok: true;
-      items: QuestionListItem[];
-      hasMore: boolean;
-      nextCursor: OlderQuestionsCursor | null;
-    }
+  | ({ ok: true } & QuestionListPage)
   | { ok: false; error: string };
+
+function isIsoLike(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 40 && !Number.isNaN(Date.parse(value));
+}
 
 function sanitizeCursor(raw: unknown): OlderQuestionsCursor | null {
   if (!raw || typeof raw !== "object") return null;
-  const { publishedAt, id } = raw as Record<string, unknown>;
-  if (typeof publishedAt !== "string" || typeof id !== "string") return null;
-  if (publishedAt.length > 40 || Number.isNaN(Date.parse(publishedAt))) return null;
-  if (!SANITY_ID_PATTERN.test(id)) return null;
-  return { publishedAt, id };
+  const { lastActivityAt, publishedAt, id } = raw as Record<string, unknown>;
+  if (!isIsoLike(lastActivityAt) || !isIsoLike(publishedAt)) return null;
+  if (typeof id !== "string" || !SANITY_ID_PATTERN.test(id)) return null;
+  return { lastActivityAt, publishedAt, id };
 }
 
 /**
- * 掲示板一覧の「もっと見る」用：初回表示に出したスレッド以外を、公開日の新しい順に
- * カーソル方式で読み込む。
+ * 掲示板一覧の「もっと見る」: 最初の表示と同じ並び順（新しくコメントが付いた順）で、
+ * カーソルより後ろを limit 件返す。
  *
- * - 初回表示（getQuestionList）は速度優先で「最新6件＋新着コメントで浮上」のまま変えない（#140/#153）。
- *   ここではその6件を excludeIds で除き、残りを publishedAt desc, _id desc で順番に返す。
- *   これで浮上ソートの候補プール（20件）より古いスレッドも含め、全スレッドにたどり着ける。
- * - offset ではなくカーソル（最後に返した publishedAt と _id）で次を取るので、読み込みの合間に
- *   新しい投稿が増えても重複・取りこぼしが起きない。
- * - "use server" ファイルの export なのでクライアントから直接呼べる。引数は信用せず検証し、
- *   値は GROQ パラメータで渡す。失敗は throw せず { ok: false } で返す。
+ * - 並び順は「最新コメント時刻（無ければ公開日）→ 公開日 → _id」の3段で必ず1列に決まるので、
+ *   カーソルより後ろを取ればページをまたいでも重複・抜けは起きない（activity-order-utils.ts）。
+ * - 読んでいる途中に別のスレッドへコメントが付くと、そのスレッドは一番上へ移る。カーソルより上に
+ *   移るだけなので重複はしない（まだ見ていなかったものは、ページを開き直すと一番上に出る）。
+ * - "use server" ファイルの export なのでクライアントから直接呼べる。引数は信用せず検証する。
+ *   失敗は throw せず { ok: false } で返す。
+ * - 押すたびに呼ばれ、Server Action 内の fetch キャッシュも当てにできないため、Sanity は
+ *   CDN クライアントで読む（API 枠を消費しない。#163 と同じ方針）。
  */
 export async function getOlderQuestions(params?: {
   excludeIds?: unknown;
@@ -323,39 +360,13 @@ export async function getOlderQuestions(params?: {
           .filter((id): id is string => typeof id === "string" && SANITY_ID_PATTERN.test(id))
           .slice(0, OLDER_EXCLUDE_MAX)
       : [];
-
     const cursor = sanitizeCursor(params?.cursor);
-    const cursorFilter = cursor
-      ? `&& (publishedAt < $cursorAt || (publishedAt == $cursorAt && _id < $cursorId))`
-      : "";
 
-    // limit はクランプ済みの安全な整数。1件多く取って「まだ続きがあるか」を判定する
-    const query = `*[_type == "question"
-      && !(_id in $excludeIds)
-      ${cursorFilter}
-    ] | order(publishedAt desc, _id desc)[0...${limit + 1}]${QUESTION_CARD_PROJECTION}`;
+    const order = await getActivityOrder({ useCdn: true });
+    const page = pickActivityPage(order, { cursor, excludeIds, limit });
+    const items = await loadPageItems(page.entries, true);
 
-    // 「もっと見る」は押すたびに呼ばれ、Server Action 内の fetch キャッシュも当てにできないため、
-    // 即時反映が要らない過去分は CDN クライアントで読む（Sanity API 枠を消費しない。issue #163 と同じ方針）
-    const fetched = await traceServerStep("questions.older.cms", () =>
-      getCdnClient().fetch<Question[]>(
-        query,
-        {
-          excludeIds,
-          ...(cursor ? { cursorAt: cursor.publishedAt, cursorId: cursor.id } : {}),
-        },
-        { next: { revalidate: 60, tags: ["questions"] } },
-      ),
-    );
-
-    const hasMore = fetched.length > limit;
-    const page = fetched.slice(0, limit);
-    const items = await buildListItems(page);
-    const last = page[page.length - 1];
-    const nextCursor =
-      hasMore && last?.publishedAt ? { publishedAt: last.publishedAt, id: last._id } : null;
-
-    return { ok: true, items, hasMore: hasMore && nextCursor !== null, nextCursor };
+    return { ok: true, items, hasMore: page.hasMore, nextCursor: page.nextCursor };
   } catch (error) {
     console.error("[getOlderQuestions]", error);
     return { ok: false, error: "スレッドを読み込めませんでした" };
