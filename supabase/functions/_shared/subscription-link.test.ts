@@ -83,17 +83,18 @@ Deno.test("成功: 単一active → stripe_customers と user_subscriptions を 
 
   // 2テーブルとも upsert された
   assertEquals(calls.length, 2);
-  assertEquals(calls[0].table, "stripe_customers");
+  // 契約（user_subscriptions）を先に、顧客の紐づけ（stripe_customers）を後に書く
+  assertEquals(calls[0].table, "user_subscriptions");
   assertEquals(calls[0].onConflict, "user_id,environment");
+  assertEquals(calls[0].values.is_active, true);
+  assertEquals(calls[0].values.plan_type, "standard");
+  assertEquals(calls[0].values.duration, 1);
+  assertEquals(calls[0].values.plan_members, true);
+  assertEquals(calls[0].values.stripe_subscription_id, "sub_TEST");
   assertEquals(calls[0].values.stripe_customer_id, "cus_TEST");
 
-  assertEquals(calls[1].table, "user_subscriptions");
+  assertEquals(calls[1].table, "stripe_customers");
   assertEquals(calls[1].onConflict, "user_id,environment");
-  assertEquals(calls[1].values.is_active, true);
-  assertEquals(calls[1].values.plan_type, "standard");
-  assertEquals(calls[1].values.duration, 1);
-  assertEquals(calls[1].values.plan_members, true);
-  assertEquals(calls[1].values.stripe_subscription_id, "sub_TEST");
   assertEquals(calls[1].values.stripe_customer_id, "cus_TEST");
 
   // 成功時に errorLog は呼ばれない
@@ -119,8 +120,8 @@ Deno.test("成功: feedback plan は plan_members:true / duration は price由�
     assertEquals(result.planType, "feedback");
     assertEquals(result.duration, 3);
   }
-  assertEquals(calls[1].values.plan_members, true);
-  assertEquals(calls[1].values.duration, 3);
+  assertEquals(calls[0].values.plan_members, true);
+  assertEquals(calls[0].values.duration, 3);
 });
 
 Deno.test("price解決不能: リンク中止・DBは一切書かず errorLog を出す → price_unresolved", async () => {
@@ -149,7 +150,7 @@ Deno.test("price解決不能: リンク中止・DBは一切書かず errorLog �
   assertEquals(errorLogs.length, 1);
 });
 
-Deno.test("customer upsert 失敗 → user_subscriptions は書かず customer_upsert_failed", async () => {
+Deno.test("customer upsert 失敗 → customer_upsert_failed（契約は先に書かれている）", async () => {
   const { supabase, calls } = makeSupabaseMock(new Set(["stripe_customers"]));
   const result = await linkExistingStripeSubscription(
     { supabase },
@@ -165,9 +166,10 @@ Deno.test("customer upsert 失敗 → user_subscriptions は書かず customer_u
   );
   assertEquals(result.linked, false);
   if (!result.linked) assertEquals(result.reason, "customer_upsert_failed");
-  // stripe_customers だけ試行、user_subscriptions は試行しない
-  assertEquals(calls.length, 1);
-  assertEquals(calls[0].table, "stripe_customers");
+  // user_subscriptions → stripe_customers の順に試行
+  assertEquals(calls.length, 2);
+  assertEquals(calls[0].table, "user_subscriptions");
+  assertEquals(calls[1].table, "stripe_customers");
 });
 
 Deno.test("subscription upsert 失敗（ねじれ等）→ subscription_upsert_failed（復元と誤報しない）", async () => {
@@ -186,7 +188,7 @@ Deno.test("subscription upsert 失敗（ねじれ等）→ subscription_upsert_f
   );
   assertEquals(result.linked, false);
   if (!result.linked) assertEquals(result.reason, "subscription_upsert_failed");
-  // 両テーブル試行（customer成功→sub失敗）
-  assertEquals(calls.length, 2);
-  assertEquals(calls[1].table, "user_subscriptions");
+  // 契約の書き込みが失敗したら、顧客の紐づけ（stripe_customers）は書かない
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].table, "user_subscriptions");
 });

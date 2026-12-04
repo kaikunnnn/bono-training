@@ -26,6 +26,7 @@ import {
   type FullStripeSubscriptionLike,
   type LinkSupabaseLike,
 } from "../_shared/subscription-link.ts";
+import { isEmailConfirmed } from "../_shared/email-confirmed.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -77,6 +78,11 @@ serve(async (req) => {
 
     if (!user.email) {
       return ok({ linked: false, reason: "no_email" });
+    }
+
+    // メールの持ち主だと確かめられていないアカウントには、メールで名寄せした契約を紐づけない（#385）
+    if (!isEmailConfirmed(user)) {
+      return ok({ linked: false, reason: "email_not_confirmed" });
     }
 
     logDebug("リンク判定開始", { userId: user.id, email: user.email });

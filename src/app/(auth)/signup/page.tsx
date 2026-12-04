@@ -162,6 +162,7 @@ export default function SignupPage() {
         <EmailConfirmPending
           email={pendingEmail}
           redirectTo={redirectTo}
+          password={password}
           initialState="sent"
           showExistingMemberHint
           onChangeEmail={() => {

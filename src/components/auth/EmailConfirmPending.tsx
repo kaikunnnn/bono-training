@@ -20,6 +20,11 @@ interface EmailConfirmPendingProps {
   /** 確認が済んだあとの戻り先（プランを選んで来た人は決済画面） */
   redirectTo: string | null;
   /**
+   * 登録画面・ログイン画面でこの人が入れたパスワード。確認が済んだらこれを設定し直す
+   * （同じアドレスへの再登録では Supabase がパスワードを書き換えないため。#385）
+   */
+  password?: string;
+  /**
    * sent: 登録直後。確認メールはもう送ってある
    * unsent: ログインしようとしたら未確認だった。まだ送っていないので「確認メールを送る」から始める
    */
@@ -42,6 +47,7 @@ interface EmailConfirmPendingProps {
 export function EmailConfirmPending({
   email,
   redirectTo,
+  password,
   initialState,
   headingLevel = "h2",
   showExistingMemberHint = false,
@@ -92,7 +98,7 @@ export function EmailConfirmPending({
     setNotice(null);
     setIsVerifying(true);
     try {
-      const result = await verifySignupCode(email, code, redirectTo);
+      const result = await verifySignupCode(email, code, redirectTo, password);
       // 成功時は verifySignupCode の中で移動する
       if (result?.error) setError(result.error);
     } catch (err) {

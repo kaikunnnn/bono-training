@@ -122,7 +122,7 @@ describe("メール確認が要る設定で登録したとき（Confirm email �
     fireEvent.change(screen.getByLabelText("確認コード（6桁）"), { target: { value: "12a3456" } });
     expect(submit).not.toBeDisabled();
     fireEvent.click(submit);
-    await waitFor(() => expect(verifySignupCode).toHaveBeenCalledWith("a@example.com", "123456", WITH_PLAN_REDIRECT));
+    await waitFor(() => expect(verifySignupCode).toHaveBeenCalledWith("a@example.com", "123456", WITH_PLAN_REDIRECT, "abcdefghijkl1"));
     expect(await screen.findByText(/確認コードが正しくないか/)).toBeInTheDocument();
   });
 

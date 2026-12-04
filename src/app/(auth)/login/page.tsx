@@ -180,6 +180,16 @@ function LoginForm() {
         </Alert>
       )}
 
+      {urlError === "password_reset_needed" && (
+        <Alert className="mb-4">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>パスワードの設定が必要です</AlertTitle>
+          <AlertDescription>
+            メールアドレスの確認はできました。安全のため、「パスワードを忘れた方」から新しいパスワードを設定してください。
+          </AlertDescription>
+        </Alert>
+      )}
+
       {(urlError === "verification_failed" || urlError === "invalid_token") && (
         <Alert className="mb-4">
           <AlertCircle className="h-4 w-4" />
@@ -204,6 +214,7 @@ function LoginForm() {
         <EmailConfirmPending
           email={unconfirmedEmail}
           redirectTo={redirectTo}
+          password={password}
           initialState="unsent"
           onChangeEmail={() => {
             setUnconfirmedEmail(null);

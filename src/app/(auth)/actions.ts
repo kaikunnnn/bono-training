@@ -8,6 +8,7 @@ import { reportAuthError } from "@/lib/monitoring";
 import { sanitizeRedirect } from "@/lib/safe-redirect";
 import { buildPostSignupTarget } from "@/lib/auth-signup-target";
 import { linkExistingStripeSubscriptionBestEffort } from "@/lib/link-stripe-subscription";
+import { settlePasswordAfterConfirm } from "@/lib/auth-confirm-password";
 import { PASSWORD_TOO_SHORT_MESSAGE, isPasswordLongEnough } from "@/lib/auth-password";
 import {
   buildAcquisitionTouchRow,
@@ -51,6 +52,28 @@ function translateConnectionError(err: unknown): string {
   }
 
   return "通信がうまくいきませんでした。時間をおいて、もう一度お試しください。";
+}
+
+/** Supabase Auth がメールの送信数の上限で断った時のコード */
+const EMAIL_RATE_LIMIT_CODE = "over_email_send_rate_limit";
+
+/**
+ * メール送信を伴う操作（登録・確認メールの再送・パスワード再設定）の失敗を記録する。
+ * 送信数の上限に当たった時は、Slack の運用通知で見分けられる種類（email_rate_limited）にする（#385）
+ */
+async function reportEmailSendingError(
+  fallbackType: "signup_failed" | "signup_confirmation_resend_failed" | "password_reset_failed",
+  error: { code?: string; message: string },
+  email: string,
+  path: string
+): Promise<void> {
+  const rateLimited = error.code === EMAIL_RATE_LIMIT_CODE;
+  await reportAuthError({
+    type: rateLimited ? "email_rate_limited" : fallbackType,
+    email,
+    message: rateLimited ? `${error.code}: ${error.message}（${fallbackType}）` : error.message,
+    path,
+  });
 }
 
 export async function signIn(formData: FormData): Promise<AuthResult> {
@@ -131,12 +154,7 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
     });
 
     if (error) {
-      await reportAuthError({
-        type: "signup_failed",
-        email,
-        message: error.message,
-        path: "/signup",
-      });
+      await reportEmailSendingError("signup_failed", error, email, "/signup");
       await insertSignupFailure({
         reason: classifySupabaseSignupError(error.code, error.message),
         stage: "server",
@@ -198,20 +216,25 @@ export async function signUp(formData: FormData): Promise<AuthResult> {
  * 登録の確認コード（確認メールに書いた6桁などの数字）で、メールアドレスの確認を済ませてログインする。
  * 確認メールのリンクを開けない時（別の端末で読んでいる等）でも、登録した画面のまま先へ進めるようにする。
  * 成功したら登録直後と同じ着地先（プランを選んで来た人は決済画面）へ移動する。
+ *
+ * password: 登録画面・ログイン画面でこの人が入れたパスワード。確認が済んだらこれを設定し直す
+ * （未確認のアドレスへの再登録では Supabase がパスワードを書き換えないため。#385）
  */
 export async function verifySignupCode(
   email: string,
   token: string,
-  redirectTo: string | null
+  redirectTo: string | null,
+  password?: string | null
 ): Promise<AuthResult> {
   const trimmedToken = token.trim();
   if (!email || !trimmedToken) {
     return { error: "確認コードを入力してください" };
   }
 
+  let passwordResult: Awaited<ReturnType<typeof settlePasswordAfterConfirm>>;
   try {
     const supabase = await createClient();
-    const { error } = await supabase.auth.verifyOtp({
+    const { data, error } = await supabase.auth.verifyOtp({
       email,
       token: trimmedToken,
       type: "email",
@@ -221,6 +244,18 @@ export async function verifySignupCode(
         error: "確認コードが正しくないか、有効期限が切れています。メールを確かめるか、確認メールを送り直してください。",
       };
     }
+    passwordResult = await settlePasswordAfterConfirm(
+      supabase,
+      data.user,
+      password && isPasswordLongEnough(password) ? password : null
+    );
+    if (passwordResult === "failed") {
+      // 知らないパスワードが残ったままログインさせない
+      await supabase.auth.signOut({ scope: "local" });
+      return {
+        error: "メールアドレスの確認はできましたが、パスワードを設定できませんでした。「パスワードを忘れた方」から設定し直してください。",
+      };
+    }
     // メールの持ち主だと確かめられたので、既存のStripe契約を紐づける（best-effort）
     await linkExistingStripeSubscriptionBestEffort(supabase, "verifySignupCode");
   } catch (err) {
@@ -228,7 +263,11 @@ export async function verifySignupCode(
   }
 
   revalidatePath("/", "layout");
-  redirect(buildPostSignupTarget(redirectTo));
+  const target = buildPostSignupTarget(redirectTo);
+  if (passwordResult === "reset_required") {
+    redirect(`/auth/update-password?reason=confirm&next=${encodeURIComponent(target)}`);
+  }
+  redirect(target);
 }
 
 /**
@@ -251,12 +290,7 @@ export async function resendSignupConfirmation(
       options: { emailRedirectTo: buildEmailRedirectTo(redirectTo) },
     });
     if (error) {
-      await reportAuthError({
-        type: "signup_confirmation_resend_failed",
-        email,
-        message: error.message,
-        path: "/signup",
-      });
+      await reportEmailSendingError("signup_confirmation_resend_failed", error, email, "/signup");
       return { error: translateAuthError(error.message) };
     }
   } catch (err) {
@@ -289,12 +323,7 @@ export async function resetPassword(email: string): Promise<AuthResult> {
     });
 
     if (error) {
-      await reportAuthError({
-        type: "password_reset_failed",
-        email,
-        message: error.message,
-        path: "/forgot-password",
-      });
+      await reportEmailSendingError("password_reset_failed", error, email, "/forgot-password");
       return { error: translateAuthError(error.message) };
     }
   } catch (err) {

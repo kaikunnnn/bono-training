@@ -76,3 +76,39 @@ export function resolveConfirmNext(requestUrl: string): string {
   }
   return sanitizeRedirect(`${target.pathname}${target.search}`);
 }
+
+/** 確認メールの送信が登録からこれ以上遅れていたら「同じアドレスでの再登録・再送のあと」とみなす */
+// 初回登録では同じ処理の中で送るので差は1秒未満。再登録・再送は数秒後でも起きる（ローカルで17秒後の再登録を確認）
+const RESIGNUP_GAP_MS = 5 * 1000;
+/** この確認で確認済みになったとみなす幅（前から確認済みだった人を巻き込まない） */
+const JUST_CONFIRMED_MS = 10 * 60 * 1000;
+
+export interface SignupConfirmationUser {
+  created_at?: string | null;
+  confirmation_sent_at?: string | null;
+  email_confirmed_at?: string | null;
+}
+
+/**
+ * メールの確認が済んだ直後に、パスワードを設定し直してもらう必要があるか。
+ *
+ * Supabase は、未確認のアドレスにもう一度登録があってもパスワードを書き換えない。
+ * そのため「最初に登録した人のパスワード」が、確認を済ませた人の知らないまま残りうる。
+ * 確認メールが登録から遅れて送られている（= 再登録や再送のあと）アカウントを、
+ * この確認で確認済みになった時に限って「設定し直し」の対象にする（rebono #385）。
+ *
+ * 確認コードの入力で、登録画面・ログイン画面で入れたパスワードを受け取れる時は、
+ * それを設定し直すのでこの判定は使わない。
+ */
+export function needsPasswordResetAfterConfirm(
+  user: SignupConfirmationUser | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!user?.created_at || !user.confirmation_sent_at || !user.email_confirmed_at) return false;
+  const created = Date.parse(user.created_at);
+  const sent = Date.parse(user.confirmation_sent_at);
+  const confirmed = Date.parse(user.email_confirmed_at);
+  if ([created, sent, confirmed].some(Number.isNaN)) return false;
+  const justConfirmed = now - confirmed <= JUST_CONFIRMED_MS;
+  return justConfirmed && sent - created > RESIGNUP_GAP_MS;
+}

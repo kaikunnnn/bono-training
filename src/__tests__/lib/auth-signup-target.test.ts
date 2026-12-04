@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { buildPostSignupTarget, resolveConfirmNext } from "@/lib/auth-signup-target";
+import {
+  buildPostSignupTarget,
+  needsPasswordResetAfterConfirm,
+  resolveConfirmNext,
+} from "@/lib/auth-signup-target";
 
 const SITE = "https://www.bo-no.design";
 
@@ -54,5 +58,69 @@ describe("resolveConfirmNext", () => {
 
   it("何も無ければ /", () => {
     expect(resolveConfirmNext(`${SITE}/auth/confirm?token_hash=abc&type=recovery`)).toBe("/");
+  });
+});
+
+describe("needsPasswordResetAfterConfirm", () => {
+  const now = Date.parse("2026-12-04T10:00:00Z");
+
+  it("登録と同時に送った確認メールで、いま確認した → 不要", () => {
+    expect(
+      needsPasswordResetAfterConfirm(
+        {
+          created_at: "2026-12-04T09:58:00Z",
+          confirmation_sent_at: "2026-12-04T09:58:01Z",
+          email_confirmed_at: "2026-12-04T09:59:59Z",
+        },
+        now
+      )
+    ).toBe(false);
+  });
+
+  it("あとから同じアドレスで登録し直した（確認メールが遅れて送られた）→ 必要", () => {
+    expect(
+      needsPasswordResetAfterConfirm(
+        {
+          created_at: "2026-12-01T00:00:00Z",
+          confirmation_sent_at: "2026-12-04T09:58:00Z",
+          email_confirmed_at: "2026-12-04T09:59:59Z",
+        },
+        now
+      )
+    ).toBe(true);
+  });
+
+  it("前から確認済みの人（この確認で確認済みになったのではない）→ 不要", () => {
+    expect(
+      needsPasswordResetAfterConfirm(
+        {
+          created_at: "2026-01-01T00:00:00Z",
+          confirmation_sent_at: "2026-03-01T00:00:00Z",
+          email_confirmed_at: "2026-03-01T00:10:00Z",
+        },
+        now
+      )
+    ).toBe(false);
+  });
+
+  it("値が欠けていれば不要（移行会員など）", () => {
+    expect(needsPasswordResetAfterConfirm({ created_at: "2026-12-01T00:00:00Z" }, now)).toBe(false);
+    expect(needsPasswordResetAfterConfirm(null, now)).toBe(false);
+  });
+});
+
+describe("needsPasswordResetAfterConfirm（数秒後の再登録）", () => {
+  it("17秒後の再登録でも必要と判定する", () => {
+    const now = Date.parse("2026-12-04T07:36:00Z");
+    expect(
+      needsPasswordResetAfterConfirm(
+        {
+          created_at: "2026-12-04T07:35:00.845Z",
+          confirmation_sent_at: "2026-12-04T07:35:17.487Z",
+          email_confirmed_at: "2026-12-04T07:35:59Z",
+        },
+        now
+      )
+    ).toBe(true);
   });
 });
