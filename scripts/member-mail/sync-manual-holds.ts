@@ -44,7 +44,11 @@ const KEYS = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "STRIPE_API_KEY"] as 
 type Keys = Partial<Record<(typeof KEYS)[number], string>>;
 const PAGE = 1000;
 const CHUNK = 100;
-const STRIPE_WORKERS = 8;
+// 同時に読む数。8 だとオーナーの Mac で TLS の握手がタイムアウトし、数百件が「読めなかった」になった（2026-12-04）
+const STRIPE_WORKERS = 3;
+// 一時的に読めなかった（429・5xx・タイムアウト）ときの読み直し。待ち時間は回ごとに伸ばす
+const STRIPE_RETRY_DELAYS_MS = [1_000, 3_000, 8_000];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const argv = process.argv.slice(2);
 
@@ -133,23 +137,28 @@ async function readCustomerEmails(
     for (;;) {
       const id = queue.shift();
       if (id === undefined || noPermission) return;
-      try {
-        const res = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(id)}`, {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(15_000),
-        });
-        const body = res.ok ? await res.json() : null;
-        const read = classifyStripeCustomer(res.status, body);
-        if (read.kind === "no_permission") {
-          noPermission = true;
-          return;
+      let read: ReturnType<typeof classifyStripeCustomer> = { kind: "failed" };
+      for (let attempt = 0; attempt <= STRIPE_RETRY_DELAYS_MS.length; attempt++) {
+        if (attempt > 0) await sleep(STRIPE_RETRY_DELAYS_MS[attempt - 1]);
+        try {
+          const res = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(id)}`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(15_000),
+          });
+          const body = res.ok ? await res.json() : null;
+          read = classifyStripeCustomer(res.status, body);
+        } catch {
+          read = { kind: "failed" };
         }
-        if (read.kind === "failed") failures += 1;
-        else if (read.kind === "gone") gone += 1;
-        else if (read.email) emails.set(id, read.email);
-      } catch {
-        failures += 1;
+        if (read.kind !== "failed") break;
       }
+      if (read.kind === "no_permission") {
+        noPermission = true;
+        return;
+      }
+      if (read.kind === "failed") failures += 1;
+      else if (read.kind === "gone") gone += 1;
+      else if (read.email) emails.set(id, read.email);
     }
   }
   await Promise.all(Array.from({ length: STRIPE_WORKERS }, worker));
