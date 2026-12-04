@@ -7,8 +7,10 @@ import { createClient as createSupabaseServiceClient } from "@supabase/supabase-
  *
  * - 一覧は「新しくコメントが付いた順」で並べる。ログインしていない人・非会員にも同じ順で見せるため、
  *   RLS（会員だけがコメントを読める）を通さず service_role で読む（board-user-stats.ts と同じパターン）。
- * - 読むのは question_id と latest_commented_at の2列だけ。コメント本文・投稿者・件数は返さないので、
- *   非会員に見せる情報は「並び順」だけになる。DB のポリシーは変えていない。
+ * - 読むのは question_id と latest_commented_at の2列だけ。コメント本文・投稿者・件数は読まない。
+ *   ただし並び順のカーソル（lastActivityAt）としてブラウザに渡るので、非会員にも
+ *   「各スレッドに最後にコメントが付いた時刻」は見える（オーナー判断で全員コメント順にしたため。#382）。
+ *   DB のポリシーは変えていない。
  * - あえて "use server" にしない（Server Action として外から呼ばれないように server-only で閉じる）。
  * - 失敗したら空の Map を返し、並び順は公開日だけで続ける（ページは落とさない。console.error は残す）。
  */
