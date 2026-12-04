@@ -94,6 +94,15 @@ export async function deleteAccountData(
     .eq("user_id", userId);
   if (commentError) throw new AccountDeletionError("question_comments", commentError);
 
+  // 1b) 他の人が受け取った通知: 行は残し、差出人の名前・アイコンを消す（作成時の写しが残るため）。
+  //     actor_id は auth.users の削除で SET NULL になるので、本人の行を探せるのは削除の前だけ。
+  //     payload は質問タイトルとコメント本文の抜粋だけで、名前・アイコンは入らない（notifications-create.ts）
+  const { error: notificationError } = await admin
+    .from("notifications")
+    .update({ actor_name: WITHDRAWN_USER_NAME, actor_avatar_url: null })
+    .eq("actor_id", userId);
+  if (notificationError) throw new AccountDeletionError("notifications_actor", notificationError);
+
   // 2) Sanity: 質問は残し、投稿者を「退会したユーザー」に。アウトプットはメール等を消す
   try {
     await sanityCommit();

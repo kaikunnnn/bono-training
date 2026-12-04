@@ -46,7 +46,7 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
         ["article_bookmarks", { user_id: uid, article_id: "a1" }],
         ["member_mail_consult_bookings", { booking_uid: `bk-${uid}`, attendee_email: `x-${stamp}@example.com`, user_id: uid, status: "booked", start_time: new Date().toISOString() }],
         ["question_comments", { question_id: QUESTION_ID, user_id: uid, author_name: "名前", author_avatar_url: "https://example.com/a.webp", content: "コメント" }],
-        ["notifications", { recipient_id: uid, actor_id: uid === target ? other : target, type: "question_comment", entity_type: "question", entity_id: QUESTION_ID, link_url: "/questions/x" }],
+        ["notifications", { recipient_id: uid, actor_id: uid === target ? other : target, actor_name: uid === target ? "他人の名前" : "本人の名前", actor_avatar_url: "https://example.com/actor.webp", type: "question_comment", entity_type: "question", entity_id: QUESTION_ID, link_url: "/questions/x", payload: { questionTitle: "質問", preview: "コメント" } }],
       ];
       for (const [table, row] of rows) {
         const { error } = await admin.from(table).insert(row);
@@ -95,6 +95,7 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
     expect(psql(`select author_name from question_comments where user_id = '${target}'`)).toEqual([["名前"]]);
     expect(psql(`select count(*) from auth.users where id = '${target}'`)[0][0]).toBe("1");
     expect(psql(`select count(*) from ai_chat_usage where user_id = '${target}'`)[0][0]).toBe("1");
+    expect(psql(`select actor_name from notifications where actor_id = '${target}'`)).toEqual([["本人の名前"]]);
   });
 
   it("削除すると本人の行は全部の表から消え、コメントは匿名で残り、他人の行は残る", async () => {
@@ -133,7 +134,10 @@ describe.skipIf(!ENABLED)("アカウント削除（ローカルDB・#219）", ()
     expect(psql(`select count(*) from question_comments where user_id = '${other}'`)[0][0]).toBe("1");
     expect(psql(`select count(*) from storage.objects where bucket_id = 'avatars' and name like '${other}/%'`)[0][0]).toBe("1");
     // 他人への通知は残り、「誰が」だけ消える
-    expect(psql(`select coalesce(actor_id::text, 'NULL') from notifications where recipient_id = '${other}'`)).toEqual([["NULL"]]);
+    // 名前・アイコンの写しも「退会したユーザー」・NULL に。payload（質問タイトル・本文の抜粋）はそのまま
+    expect(
+      psql(`select coalesce(actor_id::text, 'NULL'), actor_name, coalesce(actor_avatar_url, 'NULL'), payload->>'questionTitle' from notifications where recipient_id = '${other}'`),
+    ).toEqual([["NULL", WITHDRAWN_USER_NAME, "NULL", "質問"]]);
   }, 30_000);
 
   it("もう一度実行しても失敗しない（やり直せる）", async () => {
