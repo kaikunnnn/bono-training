@@ -107,6 +107,10 @@ p{margin:0}
 .error.show{display:block}
 
 .foot{flex:none;padding:12px 24px 42px;display:flex;flex-direction:column;gap:12px}
+/* 目的・興味: 背景なしでボタンだけ浮かせ、一覧はボタンの下までスクロールできる */
+.foot.float{position:absolute;left:0;right:0;bottom:0;padding-top:0;pointer-events:none}
+.foot.float .btn{pointer-events:auto}
+.screen:has(.foot.float) .body{padding-bottom:118px}
 .btn{height:52px;width:100%;border-radius:26px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.43px;transition:transform .1s,filter .15s}
 .btn:active{transform:scale(.98)}
 .btn-primary{color:#fff;background:linear-gradient(180deg,rgba(53,140,150,.92),rgba(31,111,120,.95));border:.5px solid rgba(255,255,255,.35);box-shadow:0 8px 22px rgba(31,111,120,.35),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.12)}
@@ -476,9 +480,8 @@ p{margin:0}
         <p class="lead-p">話しやすい相手とのおすすめで使用します。</p>
         <p class="label" style="padding-top:24px" id="purposeLabel">学習する目的</p>
         <div class="chips" id="purposeChips" role="group" aria-labelledby="purposeLabel"></div>
-        <p class="error" id="purposeErr" role="alert" style="margin-top:10px"></p>
       </div>
-      <div class="foot"><button class="btn btn-primary" type="button" id="purposeNext">次へ</button><button class="btn btn-text" type="button" data-skip="interest">あとで</button></div>
+      <div class="foot float"><button class="btn btn-primary" type="button" id="purposeNext">次へ</button></div>
     </section>
 
     <!-- 9+10. 目的と興味を1画面にした案（左の切り替えで使う） -->
@@ -489,13 +492,11 @@ p{margin:0}
         <p class="lead-p">話しやすい相手のおすすめに使います。</p>
         <p class="label" style="padding-top:24px" id="goalPurposeLabel">学習する目的</p>
         <div class="chips" id="goalPurposeChips" role="group" aria-labelledby="goalPurposeLabel"></div>
-        <p class="error" id="goalPurposeErr" role="alert" style="margin-top:10px"></p>
         <hr class="divider">
         <p class="label" id="goalInterestLabel">興味のあること</p>
         <div class="chips" id="goalInterestChips" role="group" aria-labelledby="goalInterestLabel"></div>
-        <p class="error" id="goalInterestErr" role="alert" style="margin-top:10px"></p>
       </div>
-      <div class="foot"><button class="btn btn-primary" type="button" id="goalsNext">始める</button><button class="btn btn-text" type="button" data-skip="start">あとで</button></div>
+      <div class="foot float"><button class="btn btn-primary" type="button" id="goalsNext">始める</button></div>
     </section>
 
     <!-- 10. 興味 -->
@@ -506,9 +507,8 @@ p{margin:0}
         <p class="lead-p">同じ話題が好きな人を話し相手として紹介しやすくなります。</p>
         <p class="label" style="padding-top:24px" id="interestLabel">興味のあること</p>
         <div class="chips" id="interestChips" role="group" aria-labelledby="interestLabel"></div>
-        <p class="error" id="interestErr" role="alert" style="margin-top:10px"></p>
       </div>
-      <div class="foot"><button class="btn btn-primary" type="button" id="interestNext">始める</button><button class="btn btn-text" type="button" data-skip="start">あとで</button></div>
+      <div class="foot float"><button class="btn btn-primary" type="button" id="interestNext">始める</button></div>
     </section>
 
     <!-- 11. 準備中 -->
@@ -942,37 +942,26 @@ p{margin:0}
   });
 
   // ---------- 目的・興味 ----------
-  function chips(el, list, set, errEl) {
+  function chips(el, list, set) {
     el.innerHTML = list.map(v => `<button class="chip" type="button" aria-pressed="${set.has(v)}">${v}</button>`).join('');
     el.onclick = e => {
       const b = e.target.closest('.chip'); if (!b) return;
       const v = b.textContent;
       set.has(v) ? set.delete(v) : set.add(v);
       b.setAttribute('aria-pressed', String(set.has(v)));
-      err(errEl, ''); updateMeter();
+      updateMeter();
     };
   }
   function renderChips() {
-    chips($('#purposeChips'), PURPOSES, st.purposes, $('#purposeErr'));
-    chips($('#interestChips'), INTERESTS, st.interests, $('#interestErr'));
-    chips($('#goalPurposeChips'), PURPOSES, st.purposes, $('#goalPurposeErr'));
-    chips($('#goalInterestChips'), INTERESTS, st.interests, $('#goalInterestErr'));
+    chips($('#purposeChips'), PURPOSES, st.purposes);
+    chips($('#interestChips'), INTERESTS, st.interests);
+    chips($('#goalPurposeChips'), PURPOSES, st.purposes);
+    chips($('#goalInterestChips'), INTERESTS, st.interests);
   }
-  $('#purposeNext').addEventListener('click', () => {
-    if (!st.purposes.size) { err($('#purposeErr'), '1つ以上選んでください。決まっていなければ「あとで」で先へ進めます'); return; }
-    show('interest');
-  });
-  $('#goalsNext').addEventListener('click', () => {
-    const noP = !st.purposes.size, noI = !st.interests.size;
-    err($('#goalPurposeErr'), noP ? '1つ以上選んでください' : '');
-    err($('#goalInterestErr'), noI ? '1つ以上選んでください。決まっていなければ「あとで」で先へ進めます' : '');
-    if (noP || noI) return;
-    show('start');
-  });
-  $('#interestNext').addEventListener('click', () => {
-    if (!st.interests.size) { err($('#interestErr'), '1つ以上選んでください。決まっていなければ「あとで」で先へ進めます'); return; }
-    show('start');
-  });
+  // 目的・興味は任意。選ばなくてもそのまま進める（「あとで」は置かない）
+  $('#purposeNext').addEventListener('click', () => show('interest'));
+  $('#goalsNext').addEventListener('click', () => show('start'));
+  $('#interestNext').addEventListener('click', () => show('start'));
 
   // ---------- ホーム ----------
   function renderFeed(mode = 'rec') {
