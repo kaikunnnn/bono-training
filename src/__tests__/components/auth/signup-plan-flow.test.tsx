@@ -109,6 +109,11 @@ describe("メール確認が要る設定で登録したとき（Confirm email �
     await screen.findByRole("heading", { level: 2, name: "確認メールを送りました" });
     expect(screen.getByText(/a@example\.com に届いたメール/)).toBeInTheDocument();
     expect(screen.queryByLabelText("パスワード")).toBeNull();
+    // 登録済みのアドレスには届かないので、誰にでもログインへの道を出す（登録の有無は出さない）
+    expect(screen.getByRole("link", { name: "ログインする" })).toHaveAttribute(
+      "href",
+      `/login?redirectTo=${encodeURIComponent(WITH_PLAN_REDIRECT)}`,
+    );
     // 送り直しは60秒たつまで押せない
     expect(screen.getByRole("button", { name: /確認メールを送り直す（\d+秒後）/ })).toBeDisabled();
 

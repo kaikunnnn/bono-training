@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +26,8 @@ interface EmailConfirmPendingProps {
   initialState: "sent" | "unsent";
   /** 見出しのレベル（ページの h1 の下に置くので既定は h2） */
   headingLevel?: "h2" | "h3";
+  /** 登録画面だけ true: 「登録したことがある方には届かない」案内とログインへの道を出す */
+  showExistingMemberHint?: boolean;
   /** メールアドレスを打ち直したい時（登録画面・ログイン画面へ戻る） */
   onChangeEmail?: () => void;
 }
@@ -41,6 +44,7 @@ export function EmailConfirmPending({
   redirectTo,
   initialState,
   headingLevel = "h2",
+  showExistingMemberHint = false,
   onChangeEmail,
 }: EmailConfirmPendingProps) {
   const [sent, setSent] = useState(initialState === "sent");
@@ -58,6 +62,7 @@ export function EmailConfirmPending({
   }, [cooldown]);
 
   const Heading = headingLevel;
+  const loginHref = redirectTo ? `/login?redirectTo=${encodeURIComponent(redirectTo)}` : "/login";
 
   const handleSend = async () => {
     setError(null);
@@ -194,10 +199,27 @@ export function EmailConfirmPending({
             </div>
           </div>
 
-          <ul className="text-xs text-muted-foreground font-noto-sans-jp space-y-1 list-disc pl-4">
-            <li>届かない時は、迷惑メールのフォルダも確かめてください。</li>
-            <li>すでに登録済みのメールアドレスには届きません。その場合はログインしてください。</li>
-          </ul>
+          <p className="text-xs text-muted-foreground font-noto-sans-jp">
+            届かない時は、迷惑メールのフォルダも確かめてください。
+          </p>
+
+          {/* 既に登録済みのアドレスには確認メールは届かない（登録の有無は画面に出さない決まりのため、
+              誰にでも同じ案内を出す）。以前からの会員が待ち続けないよう、ログインへの道をはっきり置く */}
+          {showExistingMemberHint && (
+            <div className="rounded-2xl bg-muted/50 p-4 space-y-3">
+              <p className="text-sm text-text-primary font-noto-sans-jp">
+                このメールアドレスで登録したことがある方には、確認メールは届きません。ログインしてください。
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="outline" size="sm" className="font-noto-sans-jp">
+                  <Link href={loginHref}>ログインする</Link>
+                </Button>
+                <Button asChild variant="ghost" size="sm" className="font-noto-sans-jp">
+                  <Link href="/forgot-password">パスワードを忘れた方</Link>
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
         <CardFooter className="flex-col gap-3">
           <Button

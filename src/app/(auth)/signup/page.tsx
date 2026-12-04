@@ -163,6 +163,7 @@ export default function SignupPage() {
           email={pendingEmail}
           redirectTo={redirectTo}
           initialState="sent"
+          showExistingMemberHint
           onChangeEmail={() => {
             setPendingEmail(null);
             setPassword("");
