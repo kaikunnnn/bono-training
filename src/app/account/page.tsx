@@ -113,6 +113,18 @@ export default async function AccountPage({
           <LogoutButton />
         </div>
       </SettingsCard>
+
+      {/* アカウント削除（#219）。手続きと課金状態の確認は /account/delete で行う */}
+      <SettingsCard title="アカウントの削除">
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            アカウントと登録情報を削除します。有料プランのご契約中は、先に解約が必要です。
+          </p>
+          <Button asChild variant="outline">
+            <Link href="/account/delete">削除の手続きへ</Link>
+          </Button>
+        </div>
+      </SettingsCard>
     </SettingsPageLayout>
   );
 }

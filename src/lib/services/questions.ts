@@ -27,7 +27,7 @@ export type ReactionTarget = "question" | "comment";
 export interface QuestionComment {
   id: string;
   questionId: string;
-  userId: string;
+  userId: string | null; // 退会した会員は null（#219）
   authorName: string;
   authorAvatarUrl?: string;
   content: string;
@@ -55,7 +55,7 @@ export interface QuestionListItem {
    * 非メンバー（未ログイン）は RLS で View が 0 行を返すため空配列になる。コメント0件でも空配列。
    */
   recentCommenters: Array<{
-    userId: string;
+    userId: string | null; // 退会した会員は null（#219）
     name: string;
     avatarUrl: string | null;
   }>;
@@ -89,7 +89,7 @@ const QUESTION_CARD_PROJECTION = `{
  */
 /** question_comment_summaries View の recent_commenters jsonb 要素の生の形 */
 type RecentCommenterRow = {
-  user_id: string;
+  user_id: string | null;
   author_name: string;
   author_avatar_url: string | null;
 };
@@ -425,7 +425,7 @@ const COMMENT_COLUMNS =
 type CommentRow = {
   id: string;
   question_id: string;
-  user_id: string;
+  user_id: string | null;
   author_name: string;
   author_avatar_url: string | null;
   content: string;
