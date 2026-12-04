@@ -1,0 +1,903 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>ハナソ 新規登録（試作品）</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --teal:#1f6f78; --teal-2:#197d88; --teal-pale:#eaf5f6; --pencil:#3b8992;
+  --ink:#111318; --sub:#5d6270; --muted:#9aa0ac; --ph:#969ba9; --hint:#6a7080;
+  --bg:#f7f8fb; --fill:rgba(118,118,128,.12); --line:#dfe3e9; --meter:#e8e8ec;
+  --danger:#c8372d;
+  --page:#e9eaed;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+  --glass-bg:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.28));
+  --glass-shadow:0 6px 20px rgba(17,19,24,.12),0 1px 3px rgba(17,19,24,.08),inset 0 1px 0 rgba(255,255,255,.9),inset 0 -1px 1.5px rgba(0,0,0,.06);
+  --scale:1;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--page);font-family:var(--font);color:var(--ink);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input{font:inherit;color:inherit}
+p{margin:0}
+
+/* ===== ページ全体（端末の外側） ===== */
+.stage{min-height:100%;display:flex;align-items:flex-start;justify-content:center;gap:40px;padding:24px 16px}
+.side{width:240px;flex:none;padding-top:8px;font-family:"Hiragino Sans","Noto Sans JP",sans-serif}
+.side h1{font-size:18px;margin:0 0 4px}
+.side .lead{font-size:13px;color:var(--sub);line-height:1.7;margin:0 0 16px}
+.side ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.side li button{width:100%;text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;color:var(--sub);line-height:1.4}
+.side li button:hover{background:rgba(0,0,0,.05)}
+.side li button[aria-current="true"]{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.side li.branch button{padding-left:24px}
+.side .reset{margin-top:14px;font-size:13px;color:var(--teal);font-weight:600;padding:6px 10px}
+.side .note{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.7}
+.device-wrap{width:calc(393px * var(--scale));height:calc(812px * var(--scale));flex:none}
+.device{width:393px;height:812px;transform:scale(var(--scale));transform-origin:top left;background:#0b0c0f;border-radius:56px;position:relative;box-shadow:0 30px 60px rgba(17,19,24,.18)}
+.screen-area{position:absolute;inset:0;border-radius:56px;overflow:hidden;background:var(--bg)}
+@media (max-width:720px){ .side{display:none} }
+@media (max-width:500px){
+  .stage{padding:0}
+  .device-wrap{width:100vw;height:100dvh}
+  .device{width:100vw;height:100dvh;transform:none;border-radius:0;box-shadow:none}
+  .screen-area{border-radius:0}
+  .island,.home-ind,.statusbar{display:none !important}
+  .screen{padding-top:12px !important}
+}
+
+/* ===== 端末の飾り ===== */
+.statusbar{position:absolute;top:0;left:0;right:0;height:60px;padding:6px 34px 0 46px;display:flex;align-items:center;justify-content:space-between;z-index:30;pointer-events:none}
+.statusbar .time{font-size:17px;font-weight:600;letter-spacing:-.43px}
+.statusbar .icons{display:flex;gap:6px;align-items:center}
+.statusbar.light{color:#fff}
+.statusbar .w{display:none}
+.statusbar.light .d{display:none}.statusbar.light .w{display:block}
+.island{position:absolute;left:133.5px;top:11px;width:126px;height:37px;border-radius:20px;background:#000;z-index:31}
+.home-ind{position:absolute;left:127px;bottom:8px;width:139px;height:5px;border-radius:3px;background:#000;z-index:31;pointer-events:none}
+.home-ind.light{background:rgba(255,255,255,.9)}
+
+/* ===== 画面の切り替え ===== */
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;padding-top:54px;background:var(--bg);transition:transform .35s cubic-bezier(.32,.72,0,1),opacity .35s;will-change:transform}
+.screen[hidden]{display:none}
+.screen.enter-right{transform:translateX(100%)}
+.screen.leave-left{transform:translateX(-28%);opacity:.6}
+.screen.enter-left{transform:translateX(-28%);opacity:.6}
+.screen.leave-right{transform:translateX(100%)}
+@media (prefers-reduced-motion:reduce){ .screen{transition:opacity .2s} .screen.enter-right,.screen.leave-left,.screen.enter-left,.screen.leave-right{transform:none;opacity:0} }
+
+/* ===== 共通の部品 ===== */
+.topbar{height:52px;flex:none;display:flex;align-items:center;padding:0 16px}
+.glass{background:var(--glass-bg);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border:.5px solid rgba(255,255,255,.75);box-shadow:var(--glass-shadow)}
+.back{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;flex:none}
+.meter{flex:1;display:flex;gap:8px;align-items:center;padding:6px 24px 4px;height:100%}
+.meter span{flex:1;height:8px;border-radius:60px;background:var(--meter);overflow:hidden;position:relative}
+.meter span i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:42px;background:var(--teal);transition:width .4s cubic-bezier(.32,.72,0,1)}
+.meter span.done i{width:100%}
+.meter span.now i{width:16px}
+.meter span.now.ok i{width:100%}
+@media (prefers-reduced-motion:reduce){ .meter span i{transition:none} }
+
+.body{flex:1;min-height:0;overflow-y:auto;padding:12px 24px 10px;scrollbar-width:none}
+.body::-webkit-scrollbar{display:none}
+.h1{font-size:28px;line-height:35px;font-weight:700;letter-spacing:.1px;margin:0}
+.lead-p{padding-top:8px;font-size:15px;line-height:23.25px;color:var(--sub);letter-spacing:-.23px}
+.lead-p b{color:var(--ink)}
+.label{display:flex;align-items:center;gap:6px;padding-left:4px;font-size:13px;line-height:16px;font-weight:600;color:var(--sub);letter-spacing:-.08px}
+.req{background:rgba(31,111,120,.1);color:var(--teal);font-size:11px;font-weight:700;line-height:11px;padding:3px 6px;border-radius:6px}
+.field{display:flex;flex-direction:column;gap:6px}
+.input{width:100%;background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:14px;padding:12px 16px;font-size:16px;line-height:21.5px;outline:none;letter-spacing:-.3px}
+.input::placeholder{color:var(--ph);font-size:13px}
+.input:focus{border-color:var(--teal);box-shadow:0 0 0 3px rgba(31,111,120,.14)}
+.input.err{border-color:var(--danger)}
+.help{padding-left:4px;font-size:13px;line-height:19.5px;color:var(--sub)}
+.error{padding-left:4px;font-size:13px;line-height:19.5px;color:var(--danger);display:none}
+.error.show{display:block}
+
+.foot{flex:none;padding:12px 24px 42px;display:flex;flex-direction:column;gap:12px}
+.btn{height:52px;width:100%;border-radius:26px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.43px;transition:transform .1s,filter .15s}
+.btn:active{transform:scale(.98)}
+.btn-primary{color:#fff;background:linear-gradient(180deg,rgba(53,140,150,.92),rgba(31,111,120,.95));border:.5px solid rgba(255,255,255,.35);box-shadow:0 8px 22px rgba(31,111,120,.35),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.12)}
+.btn-black{background:#000;color:#fff}
+.btn-white{background:#fff;color:#1f1f1f}
+.btn-glass{color:var(--ink)}
+.btn-text{height:44px;font-size:15px;color:var(--sub)}
+.btn:focus-visible,.back:focus-visible,.chip:focus-visible,.lang:focus-visible,.row-btn:focus-visible{outline:3px solid rgba(31,111,120,.45);outline-offset:2px}
+
+/* ===== 1 登録方法 ===== */
+.welcome-bg{position:absolute;inset:0;pointer-events:none;
+  background:
+   radial-gradient(ellipse 472px 568px at 85% 10%,rgba(255,225,163,1),rgba(255,225,163,0) 55%),
+   radial-gradient(ellipse 393px 487px at 0% 40%,rgba(185,227,224,1),rgba(185,227,224,0) 60%),
+   radial-gradient(ellipse 354px 487px at 100% 85%,rgba(255,196,179,1),rgba(255,196,179,0) 60%),
+   var(--bg)}
+#s-welcome .body{position:relative;padding:8px 24px 10px;display:flex;flex-direction:column}
+#s-welcome .foot{position:relative;gap:10px;padding:12px 24px 38px}
+.bubbles{position:relative;height:150px;flex:none}
+.bubble{position:absolute;padding:10px 14px;border-radius:20px}
+.bubble b{display:block;font-size:15px;line-height:18px;font-weight:600;letter-spacing:-.23px;white-space:nowrap}
+.bubble small{display:block;padding-top:2px;height:15px;font-size:11px;line-height:13px;font-weight:500;color:var(--sub);white-space:nowrap}
+.brand{display:flex;align-items:center;gap:10px;height:45px}
+.brand .mark{width:40px;height:40px;border-radius:12px;background:var(--teal);display:grid;place-items:center}
+.brand span{font-size:30px;font-weight:800;letter-spacing:1px}
+.hero{padding-top:14px;font-size:30px;line-height:37.5px;font-weight:700;margin:0}
+.login-row{display:flex;align-items:center;justify-content:center;gap:4px;min-height:44px;font-size:14px;color:var(--sub);letter-spacing:-.15px}
+.login-row button{font-weight:700;color:var(--teal);padding:0 6px;min-height:44px}
+.terms{text-align:center;font-size:12px;line-height:19.2px;color:var(--muted)}
+.terms button{color:var(--teal);font-weight:600;text-decoration:underline;font-size:12px}
+
+/* ===== 3 認証コード ===== */
+.code{display:flex;justify-content:space-between;padding:12px 0;position:relative}
+.code .box{width:51px;height:68px;border-radius:15px;background:#fff;border:1.87px solid rgba(0,0,0,.11);display:grid;place-items:center;font-size:28px;font-weight:600}
+.code .box.on{border-color:rgba(0,0,0,.7)}
+.code .box.on:empty::after{content:"";width:2px;height:30px;background:var(--teal);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.code input{position:absolute;inset:0;opacity:0;width:100%;font-size:16px}
+.resend{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;font-size:13px;font-weight:500;color:var(--teal);letter-spacing:-.23px}
+
+/* ===== パスワード ===== */
+.pw{position:relative;height:50px;border-radius:14px;background:var(--fill)}
+.pw input{position:absolute;inset:0;width:100%;border:0;background:transparent;border-radius:14px;padding:0 56px 0 16px;font-size:16px;outline:none}
+.pw input::placeholder{color:var(--ph);font-size:13px}
+.pw:focus-within{box-shadow:0 0 0 2px var(--teal)}
+.pw .eye{position:absolute;right:3px;top:3px;width:44px;height:44px;border-radius:12px;display:grid;place-items:center}
+.pw .eye .slash{position:absolute;width:24px;height:2px;background:var(--sub);transform:rotate(-45deg);border-radius:1px;display:none}
+.pw .eye[aria-pressed="true"] .slash{display:block}
+.rule{display:flex;align-items:center;gap:4px;font-size:13px;color:var(--hint);letter-spacing:-.08px}
+.rule.ok{color:var(--teal)}
+.rule .on{display:none}.rule.ok .on{display:block}.rule.ok .off{display:none}
+
+/* ===== 言語 ===== */
+.row-btn{width:100%;height:50px;background:#fff;border-radius:14px;display:flex;align-items:center;justify-content:space-between;padding:0 14px 0 16px;font-size:17px;letter-spacing:-.43px}
+.row-btn .r{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub)}
+.sec-head{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;font-weight:600;color:var(--sub);height:24px;padding-top:2px}
+.sec-head small{font-size:12px;font-weight:400}
+.langs{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.lang{height:56px;border:1px solid var(--line);border-radius:14px;display:flex;align-items:center;gap:12px;padding:0 16px;text-align:left;transition:background .15s,border-color .15s}
+.lang .flag{font-size:20px;line-height:28px}
+.lang .name{flex:1;font-size:17px;line-height:24px}
+.lang .tag{font-size:12px;font-weight:600;color:var(--teal-2);display:none}
+.lang .rd{width:22px;height:22px;flex:none;background:url(/labs/hanaso-signup/assets/radio-off.svg) center/contain no-repeat}
+.lang[aria-checked="true"]{background:var(--teal-pale);border:1.5px solid var(--teal-2);padding:0 15.5px}
+.lang[aria-checked="true"] .name{color:var(--teal-2);font-weight:600}
+.lang[aria-checked="true"] .tag{display:block}
+.lang[aria-checked="true"] .rd{background-image:url(/labs/hanaso-signup/assets/radio-on.svg)}
+
+/* ===== 生年月日（iOS のホイール） ===== */
+.date-field{width:100%;text-align:left;background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:14px;padding:12px 16px;font-size:16px;line-height:21.5px;min-height:47.5px;display:flex;align-items:center;justify-content:space-between}
+.date-field .ph{color:var(--ph);font-size:13px}
+.date-field[aria-expanded="true"]{border-color:var(--teal);box-shadow:0 0 0 3px rgba(31,111,120,.14)}
+.date-field[aria-expanded="true"] .val{color:var(--teal)}
+.wheel-card{margin-top:8px;background:#fff;border-radius:14px;overflow:hidden;display:none}
+.wheel-card.open{display:block;animation:drop .25s ease}
+@keyframes drop{from{opacity:0;transform:translateY(-6px)}}
+@media (prefers-reduced-motion:reduce){ .wheel-card.open{animation:none} }
+.wheel{position:relative;height:216px;display:flex;justify-content:center;padding:0 12px}
+.wheel .band{position:absolute;left:10px;right:10px;top:92px;height:32px;border-radius:8px;background:var(--fill);pointer-events:none}
+.col{position:relative;height:216px;overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;perspective:600px;
+  -webkit-mask-image:linear-gradient(180deg,transparent 0,rgba(0,0,0,.35) 18%,#000 40%,#000 60%,rgba(0,0,0,.35) 82%,transparent 100%);
+  mask-image:linear-gradient(180deg,transparent 0,rgba(0,0,0,.35) 18%,#000 40%,#000 60%,rgba(0,0,0,.35) 82%,transparent 100%);outline:none}
+.col::-webkit-scrollbar{display:none}
+.col .pad{height:92px}
+.col .it{height:32px;line-height:32px;scroll-snap-align:center;font-size:21px;letter-spacing:-.4px;color:var(--ink);white-space:nowrap;transform-origin:center;cursor:pointer;font-variant-numeric:tabular-nums}
+.col.y{width:118px;text-align:right;padding-right:14px}
+.col.m{width:74px;text-align:right;padding-right:14px}
+.col.d{width:74px;text-align:right;padding-right:14px}
+.col:focus-visible{background:rgba(31,111,120,.05)}
+
+/* ===== 7 登録できない ===== */
+.center-body{flex:1;display:flex;flex-direction:column;justify-content:center;padding:12px 24px 10px}
+.warn-mark{width:73px;height:73px;border-radius:22px;display:grid;place-items:center;margin-bottom:20px}
+
+/* ===== プロフィール ===== */
+.avatar-wrap{display:flex;flex-direction:column;align-items:center;padding-top:18px;position:relative}
+.avatar{width:120px;height:120px;border-radius:60px;background:var(--fill);border:2px solid #fff;display:grid;place-items:center;overflow:hidden;position:relative}
+.avatar img.photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.avatar-edit{position:absolute;left:calc(50% + 20.5px);top:98px;width:40px;height:40px;border-radius:20px;background:var(--pencil);display:grid;place-items:center;filter:drop-shadow(0 1.25px 2.5px rgba(0,0,0,.2))}
+.avatar-name{margin-top:12px;font-size:14px;font-weight:600;color:var(--ph);min-height:20px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.avatar-name.filled{color:var(--ink)}
+
+/* ===== 目的・興味 ===== */
+.chips{display:flex;flex-wrap:wrap;gap:10px;padding-top:10px}
+.chip{height:44px;padding:0 16px;border-radius:22px;background:var(--fill);font-size:15px;font-weight:500;letter-spacing:-.23px;display:flex;align-items:center;gap:6px;border:1.5px solid transparent;transition:background .15s,color .15s}
+.chip[aria-pressed="true"]{background:var(--teal-pale);border-color:var(--teal-2);color:var(--teal-2);font-weight:600}
+.chip[aria-pressed="true"]::before{content:"";width:14px;height:14px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.5l3 3 6-7' fill='none' stroke='%23197D88' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+
+/* ===== 準備中 ===== */
+#s-start{background:linear-gradient(143deg,#1f6f78 8.5%,#164f57 91.5%);align-items:center;justify-content:center;color:#fff}
+.orb{width:93px;height:93px;border-radius:46.5px;margin-bottom:24px;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(.9);opacity:.75}}
+@media (prefers-reduced-motion:reduce){ .orb{animation:none} }
+#s-start .h1{color:#fff;margin-bottom:8px}
+#s-start p{font-size:15px;line-height:23.25px;color:rgba(255,255,255,.75)}
+
+/* ===== ホーム ===== */
+#s-home{background:#fff;padding-bottom:0}
+.home-head{display:flex;justify-content:space-between;align-items:center;padding:8px 16px 4px 20px;flex:none}
+.home-head h2{font-size:34px;line-height:41px;font-weight:700;margin:0}
+.seg{margin:10px 16px 0;height:46px;border-radius:20px;background:var(--fill);padding:3px;display:flex;gap:3px;flex:none}
+.seg button{flex:1;border-radius:17px;font-size:14px;font-weight:600;color:var(--sub)}
+.seg button[aria-selected="true"]{background:#fff;color:var(--ink);filter:drop-shadow(0 1px 2px rgba(0,0,0,.12))}
+.feed{flex:1;min-height:0;overflow-y:auto;padding:6px 0 120px;scrollbar-width:none}
+.feed::-webkit-scrollbar{display:none}
+.post{display:flex;gap:12px;padding:14px 18px;border-bottom:.5px solid rgba(60,60,67,.16)}
+.post .av{width:42px;height:42px;border-radius:21px;flex:none;display:grid;place-items:center;color:#fff;font-weight:700;font-size:16px}
+.post .main{flex:1;min-width:0}
+.post .who{font-size:14px;letter-spacing:-.15px;height:21px;display:flex;gap:4px;align-items:center}
+.post .who b{font-weight:600}.post .who span{color:var(--muted)}
+.post .text{padding:4px 0 8px;font-size:15px;line-height:23.25px;letter-spacing:-.23px}
+.post .pic{height:150px;border-radius:16px;margin-bottom:8px;background:linear-gradient(154deg,#b9e3e0 0%,#f2d7a6 60%,#f4b6a3 100%)}
+.post .hash{display:inline-block;background:rgba(31,111,120,.1);color:var(--teal);font-size:12px;border-radius:10px;padding:4px 8px;line-height:14px}
+.post .acts{display:flex;gap:28px;padding-top:10px;height:27px;align-items:center}
+.post .acts button{display:flex;gap:5px;align-items:center;font-size:13px;color:var(--muted)}
+.post .acts button[aria-pressed="true"]{color:#e0475b}
+.post .acts button[aria-pressed="true"] img{filter:invert(37%) sepia(68%) saturate(2400%) hue-rotate(330deg)}
+.empty{padding:60px 32px;text-align:center;color:var(--sub);font-size:15px;line-height:1.7}
+.empty b{display:block;color:var(--ink);font-size:17px;margin-bottom:6px}
+.tabbar{position:absolute;left:16px;bottom:26px;width:293px;height:63px;border-radius:31px;display:flex;align-items:center;padding:0 6px;z-index:5}
+.tabbar button{width:64px;height:52px;border-radius:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:10px;font-weight:600;letter-spacing:.12px}
+.tabbar button[aria-current="page"]{background:rgba(255,255,255,.55);color:var(--teal)}
+.fab{position:absolute;left:315px;bottom:26px;width:62px;height:62px;border-radius:31px;display:grid;place-items:center;z-index:5;
+  background:linear-gradient(180deg,rgba(53,140,150,.92),rgba(31,111,120,.95));border:.5px solid rgba(255,255,255,.35);box-shadow:0 8px 22px rgba(31,111,120,.35),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.12)}
+@media (max-width:500px){ .tabbar{left:16px;width:calc(100% - 100px)} .tabbar button{flex:1} .fab{left:auto;right:16px} }
+
+/* ===== シート・トースト ===== */
+.sheet-back{position:absolute;inset:0;background:rgba(0,0,0,.3);z-index:40;opacity:0;pointer-events:none;transition:opacity .25s}
+.sheet-back.open{opacity:1;pointer-events:auto}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--bg);border-radius:28px 28px 0 0;z-index:41;transform:translateY(100%);transition:transform .3s cubic-bezier(.32,.72,0,1);padding:10px 16px 40px}
+.sheet.open{transform:none}
+@media (prefers-reduced-motion:reduce){ .sheet,.sheet-back{transition:none} }
+.sheet .grab{width:36px;height:5px;border-radius:3px;background:rgba(60,60,67,.3);margin:0 auto 12px}
+.sheet h3{margin:0 0 12px;font-size:17px;text-align:center}
+.sheet .langs{margin:0}
+.toast{position:absolute;left:50%;top:116px;transform:translate(-50%,-10px);background:rgba(17,19,24,.88);color:#fff;font-size:13px;padding:10px 16px;border-radius:14px;z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;white-space:nowrap}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<div class="stage">
+  <aside class="side" aria-label="画面の一覧">
+    <h1>ハナソ 新規登録</h1>
+    <p class="lead">押して進められる試作品です。送信やログインは実際には行いません。認証コードは6桁なら何でも通ります。</p>
+    <ol id="nav"></ol>
+    <button class="reset" type="button" id="resetBtn">最初からやり直す</button>
+    <p class="note">左の一覧から、入力を飛ばして好きな画面へ移れます。</p>
+  </aside>
+
+  <div class="device-wrap">
+  <div class="device">
+  <div class="screen-area" id="area">
+    <div class="statusbar" id="statusbar">
+      <span class="time">9:41</span>
+      <span class="icons">
+        <img class="d" src="/labs/hanaso-signup/assets/sb-signal.svg" width="19" height="12" alt=""><img class="w" src="/labs/hanaso-signup/assets/sb-signal-w.svg" width="19" height="12" alt="">
+        <img class="d" src="/labs/hanaso-signup/assets/sb-wifi.svg" width="17" height="12" alt=""><img class="w" src="/labs/hanaso-signup/assets/sb-wifi-w.svg" width="17" height="12" alt="">
+        <img class="d" src="/labs/hanaso-signup/assets/sb-battery.svg" width="27" height="13" alt=""><img class="w" src="/labs/hanaso-signup/assets/sb-battery-w.svg" width="27" height="13" alt="">
+      </span>
+    </div>
+    <div class="island" aria-hidden="true"></div>
+
+    <!-- 1. 登録方法を選ぶ -->
+    <section class="screen" id="s-welcome" data-name="登録方法を選ぶ">
+      <div class="welcome-bg"></div>
+      <div class="body">
+        <div class="bubbles" aria-hidden="true">
+          <div class="bubble glass" style="left:6px;top:4px;width:94.344px"><b>Hello! 👋</b><small>はじめまして</small></div>
+          <div class="bubble glass" style="left:237px;top:30px;width:104px"><b>こんにちは</b><small>Hi there</small></div>
+          <div class="bubble glass" style="left:40px;top:84px;width:83.563px"><b>你好！</b><small>よろしくね</small></div>
+          <div class="bubble glass" style="left:195.55px;top:100px;width:119.445px"><b>안녕하세요</b><small>Nice to meet you</small></div>
+        </div>
+        <div class="brand"><div class="mark"><img src="/labs/hanaso-signup/assets/logo.svg" width="22" height="22" alt=""></div><span>ハナソ</span></div>
+        <h2 class="hero">世界の友だちと、<br>話そう。</h2>
+        <p class="lead-p" style="padding-top:8px;line-height:24px">アカウントを作ると、あなたの学びたい言語を話す人とつながり、メッセージで練習できます。</p>
+      </div>
+      <div class="foot">
+        <button class="btn btn-black" type="button" data-social="Apple"><img src="/labs/hanaso-signup/assets/apple.svg" width="20" height="20" alt="">Appleで続ける</button>
+        <button class="btn btn-white" type="button" data-social="Google"><img src="/labs/hanaso-signup/assets/google.svg" width="18" height="18" alt="">Googleで続ける</button>
+        <button class="btn btn-glass glass" type="button" data-go="email">メールで始める</button>
+        <div class="login-row">すでにアカウントをお持ちの方<button type="button" data-toast="試作品のため、ログインはありません">ログイン</button></div>
+        <p class="terms">続けると、<button type="button" data-toast="試作品のため、利用規約のページはありません">利用規約</button>と<button type="button" data-toast="試作品のため、プライバシーポリシーのページはありません">プライバシーポリシー</button>に同意したものとみなされます</p>
+      </div>
+    </section>
+
+    <!-- 2. メールアドレス -->
+    <section class="screen" id="s-email" data-name="メールアドレス" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button></div>
+      <form class="body" id="emailForm" novalidate>
+        <h2 class="h1">メールアドレスで始める</h2>
+        <p class="lead-p">アカウントに使うメールを入力してください</p>
+        <div class="field" style="padding-top:24px">
+          <label class="label" for="email">メールアドレス</label>
+          <input class="input" id="email" type="email" inputmode="email" autocomplete="email" placeholder="test@gmail.com" aria-describedby="emailErr">
+          <p class="error" id="emailErr" role="alert"></p>
+        </div>
+      </form>
+      <div class="foot"><button class="btn btn-primary" type="submit" form="emailForm">確認メールを送る</button></div>
+    </section>
+
+    <!-- 3. 認証コード -->
+    <section class="screen" id="s-code" data-name="認証コード" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button></div>
+      <div class="body">
+        <h2 class="h1">認証コードを入力しよう</h2>
+        <p class="lead-p"><b id="codeEmail">name@example.com</b> に確認メールを送りました。メールの中の6桁のコードを入力してください</p>
+        <div class="code" id="codeBoxes">
+          <span class="box"></span><span class="box"></span><span class="box"></span><span class="box"></span><span class="box"></span><span class="box"></span>
+          <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="6桁の認証コード">
+        </div>
+        <button class="resend" type="button" id="resend"><img src="/labs/hanaso-signup/assets/resend.svg" width="18" height="18" alt="">メールを再送する</button>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" data-go="password">あとで確認して先へ</button></div>
+    </section>
+
+    <!-- 4. パスワード -->
+    <section class="screen" id="s-password" data-name="パスワード" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button></div>
+      <form class="body" id="pwForm" novalidate>
+        <h2 class="h1">パスワードの設定</h2>
+        <div class="field" style="padding-top:42px">
+          <label class="label" for="pw">パスワード</label>
+          <div class="pw">
+            <input id="pw" type="password" autocomplete="new-password" placeholder="15英数字以上で設定" aria-describedby="pwRule pwErr">
+            <button class="eye" type="button" id="eye" aria-label="パスワードを表示する" aria-pressed="false"><img src="/labs/hanaso-signup/assets/eye.svg" width="22" height="22" alt=""><span class="slash"></span></button>
+          </div>
+          <p class="rule" id="pwRule"><img class="off" src="/labs/hanaso-signup/assets/check-circle.svg" width="16" height="16" alt=""><img class="on" src="/labs/hanaso-signup/assets/check-circle-on.svg" width="16" height="16" alt="">15英数字以上</p>
+          <p class="error" id="pwErr" role="alert"></p>
+        </div>
+      </form>
+      <div class="foot"><button class="btn btn-primary" type="submit" form="pwForm">プロフィール情報の入力へ</button></div>
+    </section>
+
+    <!-- 5. 言語 -->
+    <section class="screen" id="s-lang" data-name="言語" data-step="1" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <div class="body">
+        <h2 class="h1">話す言語と、学びたい言語</h2>
+        <p class="lead-p">あなたの学びたい言語を話す人を、話し相手として紹介するのに使います。</p>
+        <div class="field" style="padding-top:24px">
+          <p class="label" id="nativeLabel">母語</p>
+          <button class="row-btn" type="button" id="nativeBtn" aria-describedby="nativeLabel"><span id="nativeVal">🇯🇵 日本語</span><span class="r">変更<img src="/labs/hanaso-signup/assets/chevron.svg" width="14" height="14" alt="" style="transform:rotate(-90deg)"></span></button>
+        </div>
+        <div style="padding-top:25px">
+          <div class="sec-head"><span id="learnLabel">学びたい言語の選択</span><small>1つ選択</small></div>
+          <div class="langs" role="radiogroup" aria-labelledby="learnLabel" id="learnList"></div>
+          <p class="error" id="langErr" role="alert" style="margin-top:8px"></p>
+        </div>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" id="langNext">次へ</button></div>
+    </section>
+
+    <!-- 6. 生年月日 -->
+    <section class="screen" id="s-birth" data-name="生年月日" data-step="2" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <div class="body">
+        <h2 class="h1">生年月日を教えてください</h2>
+        <p class="lead-p">年齢に合った安全な使い方にするために使います。ほかの人には表示しません。</p>
+        <div class="field" style="padding-top:24px">
+          <p class="label" id="birthLabel">生年月日</p>
+          <button class="date-field" type="button" id="dateField" aria-expanded="false" aria-controls="wheelCard" aria-describedby="birthLabel birthErr"><span class="ph" id="dateText">タップして入力</span></button>
+          <div class="wheel-card" id="wheelCard">
+            <div class="wheel" id="wheel"><div class="band"></div></div>
+          </div>
+          <p class="error" id="birthErr" role="alert"></p>
+        </div>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" id="birthNext">次へ</button></div>
+    </section>
+
+    <!-- 7. 登録できない（18歳未満） -->
+    <section class="screen" id="s-under18" data-name="登録できない（18歳未満）" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button></div>
+      <div class="center-body">
+        <div class="warn-mark glass"><img src="/labs/hanaso-signup/assets/warning.svg" width="34" height="34" alt=""></div>
+        <h2 class="h1" style="padding-bottom:8px">いまはハナソに登録できません</h2>
+        <p class="lead-p" style="padding:0 0 24px">ハナソは18歳以上の方が使えるサービスです。入力した生年月日は保存していません。</p>
+      </div>
+      <div class="foot"><button class="btn btn-glass glass" type="button" id="toTop">最初の画面に戻る</button></div>
+    </section>
+
+    <!-- 8. プロフィール -->
+    <section class="screen" id="s-profile" data-name="プロフィール" data-step="3" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <form class="body" id="profileForm" novalidate>
+        <h2 class="h1">プロフィールを作ろう</h2>
+        <p class="lead-p">どちらもあとから変更できます。</p>
+        <div class="avatar-wrap">
+          <label class="avatar" for="photo" aria-label="写真を選ぶ"><img src="/labs/hanaso-signup/assets/person.svg" width="60" height="60" alt="" id="avatarIcon"></label>
+          <label class="avatar-edit" for="photo" aria-hidden="true"><img src="/labs/hanaso-signup/assets/pencil.svg" width="20" height="20" alt=""></label>
+          <input class="sr" type="file" id="photo" accept="image/*">
+        </div>
+        <div class="field" style="padding-top:20px">
+          <label class="label" for="nick">ニックネーム <span class="req">必須</span></label>
+          <input class="input" id="nick" type="text" autocomplete="nickname" maxlength="20" placeholder="マイケル" aria-describedby="nickHelp nickErr">
+          <p class="help" id="nickHelp">20文字まで</p>
+          <p class="error" id="nickErr" role="alert"></p>
+        </div>
+      </form>
+      <div class="foot"><button class="btn btn-primary" type="submit" form="profileForm">次へ</button></div>
+    </section>
+
+    <!-- 9. 目的 -->
+    <section class="screen" id="s-purpose" data-name="目的" data-step="4" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <div class="body">
+        <h2 class="h1">何のために学びますか？</h2>
+        <p class="lead-p">話しやすい相手とのおすすめで使用します。</p>
+        <p class="label" style="padding-top:24px" id="purposeLabel">学習する目的</p>
+        <div class="chips" id="purposeChips" role="group" aria-labelledby="purposeLabel"></div>
+        <p class="error" id="purposeErr" role="alert" style="margin-top:10px"></p>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" id="purposeNext">次へ</button><button class="btn btn-text" type="button" data-skip="interest">あとで</button></div>
+    </section>
+
+    <!-- 10. 興味 -->
+    <section class="screen" id="s-interest" data-name="興味のあること" data-step="5" hidden>
+      <div class="topbar"><button class="back glass" type="button" data-back aria-label="戻る"><img src="/labs/hanaso-signup/assets/back.svg" width="12" height="20" alt=""></button><div class="meter" role="img"></div></div>
+      <div class="body">
+        <h2 class="h1">興味のあることは？</h2>
+        <p class="lead-p">同じ話題が好きな人を話し相手として紹介しやすくなります。</p>
+        <p class="label" style="padding-top:24px" id="interestLabel">興味のあること</p>
+        <div class="chips" id="interestChips" role="group" aria-labelledby="interestLabel"></div>
+        <p class="error" id="interestErr" role="alert" style="margin-top:10px"></p>
+      </div>
+      <div class="foot"><button class="btn btn-primary" type="button" id="interestNext">始める</button><button class="btn btn-text" type="button" data-skip="start">あとで</button></div>
+    </section>
+
+    <!-- 11. 準備中 -->
+    <section class="screen" id="s-start" data-name="準備中" hidden>
+      <div class="orb glass" aria-hidden="true"></div>
+      <h2 class="h1">準備しています…</h2>
+      <p role="status">おすすめの投稿を集めています</p>
+    </section>
+
+    <!-- 12. ホーム -->
+    <section class="screen" id="s-home" data-name="ホーム" hidden>
+      <div class="home-head"><h2>ホーム</h2><button class="back glass" type="button" aria-label="通知" data-toast="通知はまだありません"><img src="/labs/hanaso-signup/assets/bell.svg" width="20" height="20" alt=""></button></div>
+      <div class="seg" role="tablist">
+        <button type="button" role="tab" aria-selected="true" id="tabRec">おすすめ</button>
+        <button type="button" role="tab" aria-selected="false" id="tabFollow">フォロー中</button>
+      </div>
+      <div class="feed" id="feed"></div>
+      <nav class="tabbar glass" aria-label="メインメニュー">
+        <button type="button" aria-current="page"><img src="/labs/hanaso-signup/assets/tab-home.svg" width="24" height="24" alt="">ホーム</button>
+        <button type="button" data-toast="試作品のため「さがす」はありません"><img src="/labs/hanaso-signup/assets/tab-search.svg" width="24" height="24" alt="">さがす</button>
+        <button type="button" data-toast="試作品のため「トーク」はありません"><img src="/labs/hanaso-signup/assets/tab-talk.svg" width="24" height="24" alt="">トーク</button>
+        <button type="button" data-toast="試作品のため「マイページ」はありません"><img src="/labs/hanaso-signup/assets/tab-me.svg" width="24" height="24" alt="">マイページ</button>
+      </nav>
+      <button class="fab" type="button" aria-label="投稿する" data-toast="試作品のため投稿はできません"><img src="/labs/hanaso-signup/assets/plus.svg" width="24" height="24" alt=""></button>
+    </section>
+
+    <!-- 母語を選ぶシート -->
+    <div class="sheet-back" id="sheetBack"></div>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+      <div class="grab"></div>
+      <h3 id="sheetTitle">母語を選ぶ</h3>
+      <div class="langs" role="radiogroup" aria-labelledby="sheetTitle" id="nativeList"></div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div class="home-ind" id="homeInd" aria-hidden="true"></div>
+  </div>
+  </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+  // ---------- データ ----------
+  const LANGS = [
+    { id: 'ja', flag: '🇯🇵', name: '日本語' },
+    { id: 'en', flag: '🇺🇸', name: '英語' },
+    { id: 'ko', flag: '🇰🇷', name: '韓国語' },
+    { id: 'zh', flag: '🇨🇳', name: '中国語' },
+    { id: 'es', flag: '🇪🇸', name: 'スペイン語' },
+    { id: 'fr', flag: '🇫🇷', name: 'フランス語' },
+  ];
+  const PURPOSES = ['試験対策', '留学', '仕事', '旅行', '友だちづくり', '異文化交流'];
+  const INTERESTS = ['映画', '音楽', '旅行', 'ゲーム', '料理', 'アニメ', 'スポーツ', 'ファッション', '読書', 'カフェ', '写真', 'ペット', 'アート', 'テクノロジー', 'K-POP'];
+  const POSTS = [
+    { av: 'ゆ', c: '#e8735a', n: 'ゆうた', h: '@yuta_m · 2分', t: '週末に観た映画がめちゃくちゃよかった。最近のおすすめあったら教えてください！', tag: '映画', like: 12, cm: 2 },
+    { av: 'E', c: '#4a7fd4', n: 'Emma', h: '@emma.lnd · 8分', t: 'Just got back from Kyoto. The food was amazing! Where should I go next time?', pic: true, tag: '旅行', like: 19, cm: 3 },
+    { av: '李', c: '#b8913a', n: '李明', h: '@liming88 · 15分', t: '今天第一次做了日式咖喱，比想象的简单！', tag: '料理', like: 26, cm: 4 },
+    { av: 'さ', c: '#1f6f78', n: 'さき', h: '@saki_0412 · 21分', t: '駅前に新しいカフェができてた。チーズケーキが絶品でした', tag: '料理', like: 33, cm: 5 },
+    { av: 'M', c: '#8a5cc2', n: 'Marco', h: '@marco_rossi · 34分', t: 'Qualcuno ha visto il nuovo film di Miyazaki? Senza spoiler per favore!', tag: '映画', like: 40, cm: 6 },
+    { av: 'け', c: '#d4568a', n: 'けんた', h: '@kenta_travel · 1時間', t: '来月はじめての海外ひとり旅。荷物ってどれくらい持っていけばいいんだろう', tag: '旅行', like: 47, cm: 7 },
+    { av: 'J', c: '#3a9d7a', n: 'Jisoo', h: '@jisoo_k · 1時間', t: '오늘 저녁은 비빔밥! 다들 뭐 먹어요?', tag: '料理', like: 54, cm: 8 },
+  ];
+
+  // ---------- 状態 ----------
+  const initial = () => ({ email: '', native: 'ja', learn: null, birth: null, nick: '', photo: null, purposes: new Set(), interests: new Set() });
+  let st = initial();
+
+  // ---------- 画面の移動 ----------
+  const ORDER = ['welcome', 'email', 'code', 'password', 'lang', 'birth', 'under18', 'profile', 'purpose', 'interest', 'start', 'home'];
+  const BRANCH = new Set(['under18']);
+  let current = 'welcome';
+  let history = [];
+  let startTimer = null;
+
+  function show(id, dir = 'forward', record = true) {
+    if (id === current) return;
+    const from = $('#s-' + current), to = $('#s-' + id);
+    if (record && dir === 'forward') history.push(current);
+    clearTimeout(startTimer);
+    to.hidden = false;
+    to.style.zIndex = dir === 'forward' ? 2 : 1;
+    from.style.zIndex = dir === 'forward' ? 1 : 2;
+    to.classList.add(dir === 'forward' ? 'enter-right' : 'enter-left');
+    to.getBoundingClientRect();
+    requestAnimationFrame(() => {
+      to.classList.remove('enter-right', 'enter-left');
+      from.classList.add(dir === 'forward' ? 'leave-left' : 'leave-right');
+    });
+    const done = () => { from.hidden = true; from.classList.remove('leave-left', 'leave-right'); };
+    setTimeout(done, 360);
+    current = id;
+    onEnter(id);
+    updateChrome();
+  }
+  function back() {
+    const prev = history.pop();
+    if (prev) show(prev, 'back', false);
+  }
+  function updateChrome() {
+    const dark = current === 'start';
+    $('#statusbar').classList.toggle('light', dark);
+    $('#homeInd').classList.toggle('light', dark);
+    $$('#nav button').forEach(b => b.setAttribute('aria-current', String(b.dataset.id === current)));
+    updateMeter();
+  }
+
+  // 進み具合のバー（5つ。今の段は入力が済むまで少しだけ、済んだら満タン）
+  function stepOk(id) {
+    if (id === 'lang') return !!st.learn;
+    if (id === 'birth') return !!st.birth;
+    if (id === 'profile') return st.nick.trim().length > 0;
+    if (id === 'purpose') return st.purposes.size > 0;
+    if (id === 'interest') return st.interests.size > 0;
+    return false;
+  }
+  function updateMeter() {
+    const sec = $('#s-' + current);
+    const step = Number(sec.dataset.step || 0);
+    const m = $('.meter', sec);
+    if (!m) return;
+    if (!m.children.length) m.innerHTML = '<span><i></i></span>'.repeat(5);
+    $$('span', m).forEach((s, i) => {
+      s.className = i + 1 < step ? 'done' : i + 1 === step ? 'now' : '';
+    });
+    m.setAttribute('aria-label', `登録の進み具合 5ステップ中${step}ステップ目`);
+  }
+
+  function onEnter(id) {
+    if (id === 'code') { $('#codeEmail').textContent = st.email || 'name@example.com'; setTimeout(() => $('#code').focus(), 380); }
+    if (id === 'email') setTimeout(() => $('#email').focus(), 380);
+    if (id === 'start') startTimer = setTimeout(() => show('home'), 1800);
+    if (id === 'home') { history = []; renderFeed(); }
+  }
+
+  // ---------- トースト ----------
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+  }
+  function err(el, msg) { el.textContent = msg; el.classList.toggle('show', !!msg); }
+
+  // ---------- 共通のボタン ----------
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.hasAttribute('data-back')) back();
+    if (b.dataset.go) show(b.dataset.go);
+    if (b.dataset.toast) toast(b.dataset.toast);
+    if (b.dataset.social) { toast(`${b.dataset.social}で続けました（試作品）`); show('lang'); }
+    if (b.dataset.skip) show(b.dataset.skip);
+  });
+
+  // ---------- メール ----------
+  $('#emailForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const v = $('#email').value.trim();
+    const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+    $('#email').classList.toggle('err', !ok);
+    $('#email').setAttribute('aria-invalid', String(!ok));
+    err($('#emailErr'), v ? (ok ? '' : 'メールアドレスの形をご確認ください（例: name@example.com）') : 'メールアドレスを入力してください');
+    if (!ok) return;
+    st.email = v;
+    show('code');
+  });
+  $('#email').addEventListener('input', () => { $('#email').classList.remove('err'); err($('#emailErr'), ''); });
+
+  // ---------- 認証コード ----------
+  const codeIn = $('#code');
+  function paintCode() {
+    const v = codeIn.value;
+    $$('#codeBoxes .box').forEach((b, i) => {
+      b.textContent = v[i] || '';
+      b.classList.toggle('on', document.activeElement === codeIn && (i === Math.min(v.length, 5)));
+    });
+  }
+  codeIn.addEventListener('input', () => {
+    codeIn.value = codeIn.value.replace(/\D/g, '').slice(0, 6);
+    paintCode();
+    if (codeIn.value.length === 6) { codeIn.blur(); toast('メールアドレスを確認しました'); setTimeout(() => show('password'), 500); }
+  });
+  codeIn.addEventListener('focus', paintCode);
+  codeIn.addEventListener('blur', paintCode);
+  $('#resend').addEventListener('click', () => toast('確認メールを再送しました'));
+
+  // ---------- パスワード ----------
+  const pw = $('#pw');
+  const pwValid = v => v.length >= 15 && /^[A-Za-z0-9!-/:-@[-`{-~]+$/.test(v);
+  pw.addEventListener('input', () => { $('#pwRule').classList.toggle('ok', pwValid(pw.value)); err($('#pwErr'), ''); });
+  $('#eye').addEventListener('click', () => {
+    const showPw = pw.type === 'password';
+    pw.type = showPw ? 'text' : 'password';
+    $('#eye').setAttribute('aria-pressed', String(showPw));
+    $('#eye').setAttribute('aria-label', showPw ? 'パスワードを隠す' : 'パスワードを表示する');
+  });
+  $('#pwForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!pwValid(pw.value)) { err($('#pwErr'), pw.value ? '15文字以上の英数字にしてください' : 'パスワードを入力してください'); pw.focus(); return; }
+    show('lang');
+  });
+
+  // ---------- 言語 ----------
+  function langRow(l, selected) {
+    return `<button class="lang" type="button" role="radio" aria-checked="${selected}" data-id="${l.id}" tabindex="${selected ? 0 : -1}">
+      <span class="flag" aria-hidden="true">${l.flag}</span><span class="name">${l.name}</span><span class="tag">選択中</span><span class="rd" aria-hidden="true"></span></button>`;
+  }
+  function renderLangs() {
+    const list = LANGS.filter(l => l.id !== st.native);
+    if (st.learn === st.native) st.learn = null;
+    $('#learnList').innerHTML = list.map(l => langRow(l, l.id === st.learn)).join('');
+    if (!st.learn) { const f = $('#learnList .lang'); if (f) f.tabIndex = 0; }
+    const n = LANGS.find(l => l.id === st.native);
+    $('#nativeVal').textContent = `${n.flag} ${n.name}`;
+    $('#nativeList').innerHTML = LANGS.map(l => langRow(l, l.id === st.native)).join('');
+  }
+  function radioKeys(container, pick) {
+    container.addEventListener('keydown', e => {
+      if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(e.key)) return;
+      e.preventDefault();
+      const items = $$('.lang', container);
+      const i = items.indexOf(document.activeElement);
+      const n = items[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length];
+      pick(n.dataset.id); container.querySelector(`[data-id="${n.dataset.id}"]`).focus();
+    });
+  }
+  function pickLearn(id) { st.learn = id; renderLangs(); err($('#langErr'), ''); updateMeter(); }
+  $('#learnList').addEventListener('click', e => { const b = e.target.closest('.lang'); if (b) { pickLearn(b.dataset.id); $(`#learnList [data-id="${b.dataset.id}"]`).focus(); } });
+  radioKeys($('#learnList'), pickLearn);
+  $('#langNext').addEventListener('click', () => {
+    if (!st.learn) { err($('#langErr'), '学びたい言語を1つ選んでください'); return; }
+    show('birth');
+  });
+  // 母語のシート
+  const sheet = $('#sheet'), sheetBack = $('#sheetBack');
+  function openSheet() { sheet.hidden = false; sheet.getBoundingClientRect(); sheet.classList.add('open'); sheetBack.classList.add('open'); setTimeout(() => $('#nativeList [aria-checked="true"]').focus(), 300); }
+  function closeSheet() { sheet.classList.remove('open'); sheetBack.classList.remove('open'); setTimeout(() => { sheet.hidden = true; }, 300); $('#nativeBtn').focus(); }
+  function pickNative(id) { st.native = id; renderLangs(); updateMeter(); }
+  $('#nativeBtn').addEventListener('click', openSheet);
+  sheetBack.addEventListener('click', closeSheet);
+  $('#nativeList').addEventListener('click', e => { const b = e.target.closest('.lang'); if (b) { pickNative(b.dataset.id); setTimeout(closeSheet, 150); } });
+  radioKeys($('#nativeList'), pickNative);
+  sheet.addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') closeSheet(); });
+
+  // ---------- 生年月日（iOS のホイール） ----------
+  const ROW = 32;
+  const now = new Date();
+  const years = []; for (let y = 1926; y <= now.getFullYear(); y++) years.push(y);
+  const months = Array.from({ length: 12 }, (_, i) => i + 1);
+  const daysIn = (y, m) => new Date(y, m, 0).getDate();
+  let pick = { y: 2000, m: 1, d: 1 };
+  const cols = {};
+  function buildCol(key, values, fmt) {
+    const c = document.createElement('div');
+    c.className = 'col ' + key; c.tabIndex = 0;
+    c.setAttribute('role', 'listbox');
+    c.setAttribute('aria-label', { y: '年', m: '月', d: '日' }[key]);
+    c.innerHTML = '<div class="pad"></div>' + values.map(v => `<div class="it" role="option" data-v="${v}">${fmt(v)}</div>`).join('') + '<div class="pad"></div>';
+    let t;
+    c.addEventListener('scroll', () => { paintCol(c); clearTimeout(t); t = setTimeout(() => settle(key), 90); }, { passive: true });
+    c.addEventListener('click', e => { const it = e.target.closest('.it'); if (it) scrollToVal(key, +it.dataset.v, true); });
+    c.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const vals = $$('.it', c).map(x => +x.dataset.v);
+      const i = vals.indexOf(pick[key]) + (e.key === 'ArrowDown' ? 1 : -1);
+      if (vals[i] != null) scrollToVal(key, vals[i], true);
+    });
+    cols[key] = c;
+    return c;
+  }
+  function paintCol(c) {
+    const center = c.scrollTop + 92 + ROW / 2;
+    $$('.it', c).forEach((it, i) => {
+      const mid = 92 + i * ROW + ROW / 2;
+      const d = (mid - center) / ROW;
+      if (Math.abs(d) > 4) { it.style.transform = ''; return; }
+      it.style.transform = `rotateX(${-d * 18}deg) translateZ(0)`;
+      it.setAttribute('aria-selected', String(Math.abs(d) < .5));
+    });
+  }
+  function scrollToVal(key, v, smooth) {
+    const c = cols[key];
+    const i = $$('.it', c).findIndex(x => +x.dataset.v === v);
+    if (i < 0) return;
+    c.scrollTo({ top: i * ROW, behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' });
+    if (!smooth) paintCol(c);
+  }
+  function settle(key) {
+    const c = cols[key];
+    const items = $$('.it', c);
+    const i = Math.max(0, Math.min(items.length - 1, Math.round(c.scrollTop / ROW)));
+    pick[key] = +items[i].dataset.v;
+    if (key !== 'd') rebuildDays();
+    commitDate();
+  }
+  function rebuildDays() {
+    const max = daysIn(pick.y, pick.m);
+    const cur = $$('.it', cols.d).length;
+    if (cur === max) return;
+    const old = cols.d;
+    const nd = buildCol('d', Array.from({ length: max }, (_, i) => i + 1), v => v + '日');
+    old.replaceWith(nd);
+    if (pick.d > max) pick.d = max;
+    scrollToVal('d', pick.d, false);
+  }
+  function commitDate() {
+    st.birth = { ...pick };
+    const t = $('#dateText');
+    t.className = 'val';
+    t.textContent = `${pick.y}年${pick.m}月${pick.d}日`;
+    err($('#birthErr'), '');
+    updateMeter();
+  }
+  const wheel = $('#wheel');
+  wheel.append(buildCol('y', years, v => v + '年'), buildCol('m', months, v => v + '月'), buildCol('d', Array.from({ length: 31 }, (_, i) => i + 1), v => v + '日'));
+  function openWheel(open) {
+    $('#wheelCard').classList.toggle('open', open);
+    $('#dateField').setAttribute('aria-expanded', String(open));
+    if (open) {
+      if (st.birth) pick = { ...st.birth };
+      rebuildDays();
+      ['y', 'm', 'd'].forEach(k => scrollToVal(k, pick[k], false));
+      commitDate();
+    }
+  }
+  $('#dateField').addEventListener('click', () => openWheel($('#dateField').getAttribute('aria-expanded') !== 'true'));
+  function age(b) {
+    let a = now.getFullYear() - b.y;
+    if (now.getMonth() + 1 < b.m || (now.getMonth() + 1 === b.m && now.getDate() < b.d)) a--;
+    return a;
+  }
+  $('#birthNext').addEventListener('click', () => {
+    if (!st.birth) { err($('#birthErr'), '生年月日を入力してください'); return; }
+    openWheel(false);
+    if (age(st.birth) < 18) { show('under18'); return; }
+    show('profile');
+  });
+  $('#toTop').addEventListener('click', resetAll);
+
+  // ---------- プロフィール ----------
+  const nick = $('#nick');
+  nick.addEventListener('input', () => {
+    st.nick = nick.value;
+    nick.classList.remove('err'); err($('#nickErr'), '');
+    updateMeter();
+  });
+  $('#photo').addEventListener('change', e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    const av = $('.avatar');
+    let img = $('img.photo', av);
+    if (!img) { img = document.createElement('img'); img.className = 'photo'; img.alt = '選んだ写真'; av.append(img); }
+    img.src = url; st.photo = url;
+  });
+  $('#profileForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (!st.nick.trim()) { nick.classList.add('err'); err($('#nickErr'), 'ニックネームを入力してください'); nick.focus(); return; }
+    show('purpose');
+  });
+
+  // ---------- 目的・興味 ----------
+  function chips(el, list, set, errEl) {
+    el.innerHTML = list.map(v => `<button class="chip" type="button" aria-pressed="${set.has(v)}">${v}</button>`).join('');
+    el.onclick = e => {
+      const b = e.target.closest('.chip'); if (!b) return;
+      const v = b.textContent;
+      set.has(v) ? set.delete(v) : set.add(v);
+      b.setAttribute('aria-pressed', String(set.has(v)));
+      err(errEl, ''); updateMeter();
+    };
+  }
+  function renderChips() {
+    chips($('#purposeChips'), PURPOSES, st.purposes, $('#purposeErr'));
+    chips($('#interestChips'), INTERESTS, st.interests, $('#interestErr'));
+  }
+  $('#purposeNext').addEventListener('click', () => {
+    if (!st.purposes.size) { err($('#purposeErr'), '1つ以上選んでください。決まっていなければ「あとで」で先へ進めます'); return; }
+    show('interest');
+  });
+  $('#interestNext').addEventListener('click', () => {
+    if (!st.interests.size) { err($('#interestErr'), '1つ以上選んでください。決まっていなければ「あとで」で先へ進めます'); return; }
+    show('start');
+  });
+
+  // ---------- ホーム ----------
+  function renderFeed(mode = 'rec') {
+    $('#tabRec').setAttribute('aria-selected', String(mode === 'rec'));
+    $('#tabFollow').setAttribute('aria-selected', String(mode !== 'rec'));
+    if (mode !== 'rec') { $('#feed').innerHTML = '<div class="empty"><b>まだ誰もフォローしていません</b>「おすすめ」で気になる人を見つけて、フォローしてみよう</div>'; return; }
+    $('#feed').innerHTML = POSTS.map(p => `<article class="post">
+      <div class="av" style="background:${p.c}" aria-hidden="true">${p.av}</div>
+      <div class="main">
+        <div class="who"><b>${p.n}</b><span>${p.h}</span></div>
+        <p class="text">${p.t}</p>
+        ${p.pic ? '<div class="pic" role="img" aria-label="写真"></div>' : ''}
+        <span class="hash">#${p.tag}</span>
+        <div class="acts">
+          <button type="button" aria-pressed="false" aria-label="いいね" data-like="${p.like}"><img src="/labs/hanaso-signup/assets/heart.svg" width="17" height="17" alt=""><span>${p.like}</span></button>
+          <button type="button" aria-label="コメント" data-toast="試作品のためコメントはできません"><img src="/labs/hanaso-signup/assets/comment.svg" width="17" height="17" alt=""><span>${p.cm}</span></button>
+        </div>
+      </div></article>`).join('');
+  }
+  $('#tabRec').addEventListener('click', () => renderFeed('rec'));
+  $('#tabFollow').addEventListener('click', () => renderFeed('follow'));
+  $('#feed').addEventListener('click', e => {
+    const b = e.target.closest('[data-like]'); if (!b) return;
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', String(on));
+    $('span', b).textContent = +b.dataset.like + (on ? 1 : 0);
+  });
+
+  // ---------- やり直し・一覧 ----------
+  function resetAll() {
+    st = initial();
+    ['email', 'pw', 'nick', 'code'].forEach(id => { $('#' + id).value = ''; });
+    $('#pwRule').classList.remove('ok');
+    const ph = $('.avatar img.photo'); if (ph) ph.remove();
+    $('#dateText').className = 'ph'; $('#dateText').textContent = 'タップして入力';
+    openWheel(false); st.birth = null; pick = { y: 2000, m: 1, d: 1 };
+    $$('.error').forEach(e => err(e, ''));
+    $$('.input').forEach(e => e.classList.remove('err'));
+    paintCode(); renderLangs(); renderChips();
+    history = [];
+    show('welcome', 'back', false);
+  }
+  $('#resetBtn').addEventListener('click', resetAll);
+
+  const names = { welcome: '登録方法を選ぶ', email: 'メールアドレス', code: '認証コード', password: 'パスワード', lang: '言語', birth: '生年月日', under18: '18歳未満のとき', profile: 'プロフィール', purpose: '目的', interest: '興味のあること', start: '準備中', home: 'ホーム' };
+  $('#nav').innerHTML = ORDER.map((id, i) => `<li class="${BRANCH.has(id) ? 'branch' : ''}"><button type="button" data-id="${id}">${BRANCH.has(id) ? '└ ' : ''}${names[id]}</button></li>`).join('');
+  $('#nav').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const to = b.dataset.id;
+    const dir = ORDER.indexOf(to) > ORDER.indexOf(current) ? 'forward' : 'back';
+    history = ORDER.slice(0, ORDER.indexOf(to)).filter(x => !BRANCH.has(x) && x !== 'start');
+    if (to === 'under18') history = ORDER.slice(0, ORDER.indexOf('birth') + 1);
+    show(to, dir, false);
+  });
+
+  // ---------- 端末の大きさ ----------
+  function fit() {
+    const s = Math.min(1, (window.innerHeight - 48) / 812);
+    document.documentElement.style.setProperty('--scale', Math.max(.5, s).toFixed(3));
+  }
+  addEventListener('resize', fit); fit();
+
+  renderLangs(); renderChips(); updateChrome();
+})();
+</script>
+</body>
+</html>
