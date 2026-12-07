@@ -7,7 +7,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ExternalLink, Lock, LogIn } from "lucide-react";
+import { ArrowLeft, Download, ExternalLink, Lock, LogIn } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PricingCtaLink } from "@/components/analytics/PricingCtaLink";
@@ -15,6 +15,7 @@ import { getSubscriptionStatus } from "@/lib/subscription";
 import {
   ACCESS_LABEL,
   checkMaterialAccess,
+  downloadUrl,
   getMaterial,
   resolveVersion,
   versionHtmlUrl,
@@ -57,6 +58,11 @@ export default async function MaterialPage({ params, searchParams }: Props) {
   const htmlUrl =
     versionHtmlUrl(material.slug, version) + (passthrough.size ? `?${passthrough}` : "");
   const freeVersion = material.versions.find((x) => x.access === "login");
+  const downloads = (material.downloads ?? []).map((d) => ({
+    ...d,
+    result: checkMaterialAccess(d, status),
+  }));
+  const hasLockedDownload = downloads.some((d) => d.result !== "ok");
 
   return (
     <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-6 md:px-6">
@@ -177,6 +183,65 @@ export default async function MaterialPage({ params, searchParams }: Props) {
           )}
         </div>
       </section>
+
+      {downloads.length > 0 && (
+        <section className="mt-12" aria-labelledby="downloads-heading">
+          <h2 id="downloads-heading" className="text-lg font-bold text-foreground">
+            ファイルのダウンロード
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            レッスンで手元に置いて使うファイルです。HTMLはブラウザで開くと、そのまま画面を触れます。
+          </p>
+          <ul className="mt-4 flex flex-col divide-y divide-border rounded-xl border border-border">
+            {downloads.map((d) => (
+              <li
+                key={d.fileName}
+                className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[15px] font-bold text-foreground">{d.label}</h3>
+                    <Badge variant={d.access === "paid" ? "dark" : "secondary"}>
+                      {ACCESS_LABEL[d.access]}
+                    </Badge>
+                  </div>
+                  <p className="text-sm text-muted-foreground">{d.note}</p>
+                  <p className="break-all text-xs text-muted-foreground">{d.fileName}</p>
+                </div>
+                {d.result === "ok" ? (
+                  <Button asChild size="sm" variant="outline" className="shrink-0">
+                    <a href={downloadUrl(material.slug, d)} download={d.fileName}>
+                      <Download aria-hidden="true" />
+                      ダウンロード
+                    </a>
+                  </Button>
+                ) : (
+                  <p className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    {d.result === "need-login" ? "ログインが必要です" : "メンバー限定"}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+          {hasLockedDownload && (
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+              {access === "need-login" || downloads.some((d) => d.result === "need-login") ? (
+                <Button asChild size="sm">
+                  <Link href={`/login?reauth=1&redirectTo=${encodeURIComponent(pagePath)}`}>
+                    <LogIn aria-hidden="true" />
+                    ログインする
+                  </Link>
+                </Button>
+              ) : (
+                <Button asChild size="sm">
+                  <PricingCtaLink group="content_lock">メンバーシップ登録へ</PricingCtaLink>
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
