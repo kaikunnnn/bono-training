@@ -438,13 +438,37 @@ export async function loadManualHolds(store: MailStore, userIds: readonly string
 }
 
 /**
+ * ★スイッチ: 更新前の声かけで「送る日の前14日に学んだ人」を外すか。
+ *   true  … 外す（今まで・既定。2026-12-08 時点でオーナーは「最近学んだ人も含めるか」を決めていない）
+ *   false … 外さない（最近学んだ人にも送る）
+ * 選ぶときと送る直前の見直しの両方が RENEWAL_FIRST_3M_TARGET.exclusions を使うので、ここを変えれば両方に効く
+ */
+export const RENEWAL_EXCLUDE_RECENT_LEARNERS = true;
+
+/** 更新前の声かけの除外の並び（excludeRecentLearners が false なら「学んだ」だけを抜く。ほかの順は変えない） */
+export function renewalFirst3mExclusions(excludeRecentLearners: boolean): Exclusion[] {
+  return [
+    excludeNotFirstRenewal,
+    excludeCancelScheduled,
+    excludeNeverSignedIn,
+    ...(excludeRecentLearners ? [excludeByLearning] : []),
+    excludeManualHold,
+    excludeSuppressed,
+    excludeUnsubscribed,
+    excludeTestAccount,
+    excludeStandingCap,
+  ];
+}
+
+/**
  * 3ヶ月プランの初回の更新の21日前の朝（日本時間）。取りこぼしの救済で19日前の朝まで（22日前・18日前は送らない）。
  * 対象・除外（上から順に、最初に当たった理由で数える）:
  *   候補: 課金中・3ヶ月プラン（duration=3）・次の更新日が送る日の範囲に入る人（1ヶ月プランは候補にしない）
  *   1. 初回の更新でない（not_first_renewal）
  *   2. 解約予約中（cancel_scheduled）
  *   3. 新サイトに一度もログインしていない（never_signed_in）
- *   4. 送る日の直前14日に学んだ（learned_recently。「学んだ」はほかの常設の文面と同じ数え方）
+ *   4. 送る日の直前14日に学んだ（learned_recently。「学んだ」はほかの常設の文面と同じ数え方。
+ *      RENEWAL_EXCLUDE_RECENT_LEARNERS が false なら外さない）
  *   5. オーナーが送る日の前30日以内に個別に連絡した（contacted_by_owner）
  *   6. 共通: 届かない・配信停止（comeback）・テスト用アカウント・常設の文面14日3通まで
  * 30分相談を予約した人は外さない。週1通の上限は見ない・数えない（WEEKLY_CAP_EXEMPT_KINDS）
@@ -456,17 +480,7 @@ export const RENEWAL_FIRST_3M_TARGET: RenewalStandingTargetDefinition = {
   daysBeforeRenewal: 21,
   catchUpDays: 2,
   planDuration: 3,
-  exclusions: [
-    excludeNotFirstRenewal,
-    excludeCancelScheduled,
-    excludeNeverSignedIn,
-    excludeByLearning,
-    excludeManualHold,
-    excludeSuppressed,
-    excludeUnsubscribed,
-    excludeTestAccount,
-    excludeStandingCap,
-  ],
+  exclusions: renewalFirst3mExclusions(RENEWAL_EXCLUDE_RECENT_LEARNERS),
   learning: LEARNING_RULE_QUIET_BEFORE_RENEWAL,
 };
 

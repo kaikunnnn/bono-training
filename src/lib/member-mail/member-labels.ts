@@ -29,6 +29,8 @@ export const REASON_LABELS: Record<string, string> = {
   not_due: "送る日を過ぎた",
   not_eligible: "会員でなくなった",
   no_email: "アドレスが無い",
+  renewal_date_unavailable: "更新日を読めなかった",
+  merge_field_missing: "差し込む値が足りなかった",
 };
 
 export function reasonLabel(code: string): string {
