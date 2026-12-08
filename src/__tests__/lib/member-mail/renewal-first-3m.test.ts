@@ -532,6 +532,22 @@ describe("送る直前の見直し（選ぶときと同じ条件）", () => {
     expect(mail.sent[0].tags).toContainEqual({ name: "kind", value: "renewal" });
   });
 
+  it("2人を同じ朝にまとめて送ると、それぞれに自分の更新日が入る（取り違えない）", async () => {
+    const { store } = seedStore();
+    addPerson(store, 1); // 更新日 2027-01-05 10:00 JST
+    addPerson(store, 2, "2026-10-04T23:34:00"); // 更新日 2027-01-04 23:34 JST（20日前の朝の窓）
+    const r = await prepareAt(store);
+    expect(r).toMatchObject({ outcome: "enqueued", inserted: 2 });
+    const mail = new FakeMail();
+    await runSendBatch(depsAt(store, mail, SEND));
+    expect(mail.sent).toHaveLength(2);
+    const byTo = new Map(mail.sent.map((m) => [m.to, m.text]));
+    expect(byTo.get("member1@example.invalid")).toContain("【次回の更新日】\n1月5日（火）\n");
+    expect(byTo.get("member1@example.invalid")).not.toContain("1月4日");
+    expect(byTo.get("member2@example.invalid")).toContain("【次回の更新日】\n1月4日（月）\n");
+    expect(byTo.get("member2@example.invalid")).not.toContain("1月5日");
+  });
+
   it("更新日は送る直前に読み直す（書き出したあとに変わったら新しい日付）", async () => {
     const store = await enqueued();
     store.members[0].currentPeriodEnd = jst("2027-01-04T23:34:00"); // 窓の中のまま1日早まった
@@ -749,8 +765,14 @@ describe("更新前の声かけの文面", () => {
     expect(sql.split("$body$")[1]).toBe(RENEWAL_FIRST_3M_COPY.body);
     expect(sql).toContain(`SET subject = '${RENEWAL_FIRST_3M_COPY.subject}',`);
     expect(sql).toContain("preheader = '',");
-    expect(sql).toContain("WHERE standing_key = 'renewal_first_3m';");
     const statements = sql.replace(/^--.*$/gm, "");
+    // 版1のときだけ当たる（版が違えば UPDATE 0 で、何も変えない）
+    expect(statements).toContain("$body$\n WHERE standing_key = 'renewal_first_3m'\n   AND content_version = 1;\n");
+    // 手順は 1〜12 をこのファイルで1回ずつだけ振る
+    for (let n = 1; n <= 12; n += 1) {
+      expect(sql.match(new RegExp(`^-- +${n}\\. `, "gm")) ?? [], `手順 ${n}`).toHaveLength(1);
+    }
+    expect(sql.match(/^-- +13\. /m)).toBeNull();
     expect(statements).not.toMatch(/\bINSERT\b|\bDELETE\b|member_mail_approve_campaign|standing_mode|scheduled_at|kind_settings|member_mail_settings/);
   });
 

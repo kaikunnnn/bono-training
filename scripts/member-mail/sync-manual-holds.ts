@@ -116,6 +116,32 @@ async function readExisting(client: SupabaseClient): Promise<Map<string, string>
   return out;
 }
 
+/** 待ってから読み直す回数（429・5xx・通信の失敗だけ。Stripe の読み取りの上限に当たったときのため） */
+const STRIPE_RETRIES = 4;
+
+/**
+ * Stripe 顧客を1人読む。429（上限）・5xx・通信の失敗は、少し待って読み直す（Retry-After があればその秒数）。
+ * 読み直しても失敗したら最後の応答を返す（または投げる）＝呼び出し側で「一時的に読めなかった」に数える
+ */
+async function fetchCustomerWithRetry(apiKey: string, id: string): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    let res: Response | null = null;
+    try {
+      res = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      if (attempt >= STRIPE_RETRIES) throw error;
+    }
+    if (res && res.status !== 429 && res.status < 500) return res;
+    if (res && attempt >= STRIPE_RETRIES) return res;
+    const retryAfter = Number(res?.headers.get("retry-after"));
+    const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 500 * 2 ** attempt;
+    await new Promise((r) => setTimeout(r, Math.min(waitMs, 10_000) + Math.floor(Math.random() * 250)));
+  }
+}
+
 /**
  * Stripe 顧客のメール（照合用）を読む。権限が無ければ止める。
  * 一時的に読めなかった顧客は failures（書き込みを止める）、削除済み・見つからない顧客は gone（止めない）に数える
@@ -134,10 +160,7 @@ async function readCustomerEmails(
       const id = queue.shift();
       if (id === undefined || noPermission) return;
       try {
-        const res = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(id)}`, {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(15_000),
-        });
+        const res = await fetchCustomerWithRetry(apiKey, id);
         const body = res.ok ? await res.json() : null;
         const read = classifyStripeCustomer(res.status, body);
         if (read.kind === "no_permission") {

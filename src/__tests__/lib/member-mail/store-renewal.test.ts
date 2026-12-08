@@ -6,6 +6,7 @@ vi.mock("server-only", () => ({}));
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseMailStore } from "@/lib/member-mail/store";
 import { uid } from "./helpers";
+import { jstMonthDayWeekdayLabel } from "@/lib/member-mail/dates";
 
 type Call = { table: string; calls: [string, unknown[]][] };
 
@@ -167,5 +168,36 @@ describe("新サイトにログインしたか（auth の last_sign_in_at）", (
       recordingClient({ data: [], error: null }, authWith({ data: null, error: { status: 500 } })).client,
     );
     await expect(failing.hasSignedIn(uid(1))).rejects.toThrow("user lookup failed: 500");
+  });
+});
+
+describe("更新日が DB から文字で届く（timestamptz）→ メールに入る日本時間の日付", () => {
+  const row = (currentPeriodEnd: unknown) => ({
+    user_id: uid(1),
+    plan_type: "standard",
+    duration: 3,
+    cancel_at_period_end: false,
+    cancel_at: null,
+    current_period_end: currentPeriodEnd,
+    created_at: "2026-09-11T00:00:00+00:00",
+    stripe_subscription_id: "sub_test_1",
+  });
+
+  it.each([
+    ["2026-12-10T20:36:00+00:00", "12月11日（金）"], // PostgREST の形（UTC では前の日）
+    ["2026-12-10 20:36:00+00", "12月11日（金）"], // psql の形
+    ["2026-12-10T20:36:00.123456+00:00", "12月11日（金）"], // マイクロ秒つき
+    ["2026-12-23T15:57:00+00:00", "12月24日（木）"], // 日本時間 0:57
+  ])("%s → %s", async (value, label) => {
+    const { client } = recordingClient({ data: [row(value)], error: null });
+    const member = await createSupabaseMailStore(client).getPaidMember(uid(1));
+    expect(member?.currentPeriodEnd).toBeInstanceOf(Date);
+    expect(jstMonthDayWeekdayLabel(member!.currentPeriodEnd!)).toBe(label);
+  });
+
+  it.each([[null], [""], ["not-a-date"], [12345]])("読めない値（%s）は null（＝送る処理で送らない）", async (value) => {
+    const { client } = recordingClient({ data: [row(value)], error: null });
+    const member = await createSupabaseMailStore(client).getPaidMember(uid(1));
+    expect(member?.currentPeriodEnd).toBeNull();
   });
 });

@@ -76,3 +76,14 @@ export function jstMonthDayWeekdayLabel(at: Date): string {
   const shifted = new Date(at.getTime() + JST_OFFSET_MS);
   return `${shifted.getUTCMonth() + 1}月${shifted.getUTCDate()}日（${JST_WEEKDAYS[shifted.getUTCDay()]}）`;
 }
+
+/**
+ * 日本時間の「2026年12月11日」（料金ページの次回更新日など）。メールの更新日と同じく +9時間で数える。
+ * サーバーの時刻帯（Vercel は UTC）に左右されない。日付として読めなければ空文字
+ */
+export function jstYearMonthDayLabel(at: Date | string): string {
+  const d = typeof at === "string" ? new Date(at) : at;
+  if (!Number.isFinite(d.getTime())) return "";
+  const shifted = new Date(d.getTime() + JST_OFFSET_MS);
+  return `${shifted.getUTCFullYear()}年${shifted.getUTCMonth() + 1}月${shifted.getUTCDate()}日`;
+}
