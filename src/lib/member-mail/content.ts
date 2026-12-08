@@ -12,7 +12,15 @@
  * ★メールの HTML では CSS 変数（デザイントークン）が使えない（多くのメールソフトが非対応）。
  *   色は .claude/design-system/colors_and_type.css のトークンの値をここに写して使う（EMAIL_COLORS）。
  */
-import { FROM_OF_KIND, FROM_OF_STANDING, isStandingKey, type Campaign, type MailKind } from "./types";
+import {
+  FROM_OF_KIND,
+  FROM_OF_STANDING,
+  isStandingKey,
+  UNSUBSCRIBE_SCOPE,
+  type Campaign,
+  type MailKind,
+  type StandingKey,
+} from "./types";
 
 /** colors_and_type.css の値の写し（メール用） */
 const EMAIL_COLORS = {
@@ -26,6 +34,12 @@ const EMAIL_COLORS = {
 
 /** 法定表示の送り主名（/tokushoho の事業者名と合わせる。264 §5-12） */
 export const SENDER_LEGAL_NAME = "カイクン（BONO）";
+
+/**
+ * 配信停止で止まる範囲の一文（UNSUBSCRIBE_SCOPE が all のとき＝お知らせ系のメールがまとめて止まる）。
+ * 決済・ログインのメールはこの仕組みの外なので「お知らせメール」と書く
+ */
+export const UNSUBSCRIBE_SCOPE_LINE = "停止すると、BONOからのお知らせメールはすべて届かなくなります。";
 
 const MEMBER_AUDIENCE_LINE = "このメールは、BONOの会員の方にお送りしています。";
 
@@ -42,6 +56,46 @@ const AUDIENCE_LINE: Record<MailKind, string> = {
 
 export const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
 
+/**
+ * 1人ずつ差し込む欄（本文に {{名前}} と書く）。常設の文面ごとに、使ってよい欄だけを決める。
+ * ここに無い {{...}} は今までどおり仮の文字として送らない（message_placeholder）。
+ *   renewal_date … 次の更新日（日本時間の「12月11日（金）」）。送る直前に契約から読み直す。
+ *                  読めない人には送らない（空のまま送らない。process.ts の renewal_date_unavailable）
+ */
+export const MERGE_FIELDS_OF_STANDING: Partial<Record<StandingKey, readonly MergeField[]>> = {
+  renewal_first_3m: ["renewal_date"],
+};
+export type MergeField = "renewal_date";
+
+const MERGE_TOKEN_RE = /\{\{\s*([a-z_]+)\s*\}\}/g;
+
+/** この文面で差し込んでよい欄 */
+export function mergeFieldsOf(campaign: Pick<Campaign, "standingKey">): readonly MergeField[] {
+  return isStandingKey(campaign.standingKey) ? (MERGE_FIELDS_OF_STANDING[campaign.standingKey] ?? []) : [];
+}
+
+/** 本文に書かれている差し込み欄（重なりは1つ） */
+export function mergeFieldsUsedIn(body: string): string[] {
+  return [...new Set([...body.matchAll(MERGE_TOKEN_RE)].map((m) => m[1]))];
+}
+
+/** 差し込みの値が足りない・空のとき（送らない側に倒す印） */
+export class MergeFieldMissingError extends Error {
+  constructor(readonly field: string) {
+    super("merge_field_missing");
+    this.name = "MergeFieldMissingError";
+  }
+}
+
+/** 本文の {{欄}} を値に置きかえる。値が無い・空白だけなら MergeFieldMissingError（空のまま送らない） */
+export function fillMergeFields(body: string, values: Partial<Record<MergeField, string>>): string {
+  return body.replace(MERGE_TOKEN_RE, (_w, field: string) => {
+    const v = (values as Record<string, string | undefined>)[field];
+    if (typeof v !== "string" || v.trim().length === 0) throw new MergeFieldMissingError(field);
+    return v;
+  });
+}
+
 /** 送れない理由。null なら送ってよい（承認・空・仮の文字・https 以外のURL） */
 export function getCampaignBlockReason(campaign: Campaign): string | null {
   if (campaign.approvedVersion === null || campaign.approvedVersion !== campaign.contentVersion) {
@@ -49,7 +103,10 @@ export function getCampaignBlockReason(campaign: Campaign): string | null {
   }
   if (campaign.subject.trim().length === 0) return "subject_empty";
   if (campaign.body.trim().length === 0) return "body_empty";
-  const all = `${campaign.subject}\n${campaign.preheader}\n${campaign.body}`;
+  // 本文の差し込み欄は、この文面で使ってよい欄だけ外して見る（件名・プレヘッダーには差し込まない）
+  const allowed = new Set<string>(mergeFieldsOf(campaign));
+  const body = campaign.body.replace(MERGE_TOKEN_RE, (w, field: string) => (allowed.has(field) ? "" : w));
+  const all = `${campaign.subject}\n${campaign.preheader}\n${body}`;
   if (/TBD|XXXX|\{\{[^}]*\}\}/i.test(all)) return "message_placeholder";
   for (const m of campaign.body.matchAll(LINK_RE)) {
     if (!isHttpsUrl(m[2])) return "message_non_https_url";
@@ -145,7 +202,11 @@ function inlineHtml(line: string, from: string, siteUrl: string): string {
 }
 
 function inlineText(line: string, from: string, siteUrl: string): string {
-  return line.replace(LINK_RE, (_w, label: string, href: string) => `${label}（${withFromParam(href, from, siteUrl)}）`);
+  return line.replace(LINK_RE, (_w, label: string, href: string) => {
+    const url = withFromParam(href, from, siteUrl);
+    // [URL](URL) のように文字が URL そのものなら、URL を1回だけ書く
+    return label === href ? url : `${label}（${url}）`;
+  });
 }
 
 export interface FooterLinks {
@@ -169,6 +230,7 @@ export function renderFooterText(kind: MailKind, links: FooterLinks, audienceLin
     `送り主：${SENDER_LEGAL_NAME}`,
     "このメールの受け取りをやめる場合は、こちらから手続きできます。",
     links.unsubscribeUrl,
+    ...(UNSUBSCRIBE_SCOPE === "all" ? [UNSUBSCRIBE_SCOPE_LINE] : []),
     "住所・お問い合わせ先は、特定商取引法に基づく表記のページに載せています。",
     links.tokushohoUrl,
   ].join("\n");
@@ -184,7 +246,10 @@ export function renderFooterHtml(kind: MailKind, links: FooterLinks, audienceLin
     `<hr style="border:none;border-top:1px solid ${EMAIL_COLORS.borderLight};margin:32px 0 16px;">`,
     p(escapeHtml(audienceLine)),
     p(`送り主：${escapeHtml(SENDER_LEGAL_NAME)}`),
-    p(`このメールの受け取りをやめる場合は、${a(links.unsubscribeUrl, "こちらから配信停止")}の手続きができます。`),
+    p(
+      `このメールの受け取りをやめる場合は、${a(links.unsubscribeUrl, "こちらから配信停止")}の手続きができます。` +
+        (UNSUBSCRIBE_SCOPE === "all" ? escapeHtml(UNSUBSCRIBE_SCOPE_LINE) : ""),
+    ),
     p(`住所・お問い合わせ先は、${a(links.tokushohoUrl, "特定商取引法に基づく表記")}のページに載せています。`),
   ].join("\n");
 }
@@ -204,14 +269,20 @@ export function fromMarkerOf(campaign: Pick<Campaign, "kind" | "standingKey">): 
   return own ?? FROM_OF_KIND[campaign.kind];
 }
 
-/** 1通分を組み立てる（差し込むのは配信停止のURLだけ。名前などは入れない） */
-export function renderMail(campaign: Campaign, opts: { siteUrl: string; unsubscribeUrl: string }): RenderedMail {
+/**
+ * 1通分を組み立てる（差し込むのは配信停止のURLと、文面が使う差し込み欄だけ。名前などは入れない）。
+ * 本文に差し込み欄があるのに値が無い・空なら MergeFieldMissingError（空のまま送らない）
+ */
+export function renderMail(
+  campaign: Campaign,
+  opts: { siteUrl: string; unsubscribeUrl: string; mergeValues?: Partial<Record<MergeField, string>> },
+): RenderedMail {
   const from = fromMarkerOf(campaign);
   const links: FooterLinks = {
     unsubscribeUrl: opts.unsubscribeUrl,
     tokushohoUrl: `${opts.siteUrl}/tokushoho`,
   };
-  const blocks = parseBlocks(campaign.body);
+  const blocks = parseBlocks(fillMergeFields(campaign.body, opts.mergeValues ?? {}));
 
   const bodyHtml = blocks
     .map((b) => {

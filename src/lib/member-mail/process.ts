@@ -21,8 +21,17 @@
  * - オーナーが個別に連絡した人（targets.ts の MANUAL_HOLD_EXCLUDED_KEYS の文面）も、選ぶときと送る直前の両方で外す。
  *   連絡済みの表が読めなければ、書き出さない・送らない
  */
-import { getCampaignBlockReason, getReleaseBlockReason, renderMail, unsubscribeHeaders } from "./content";
-import { isWithinSendWindow, jstDayStart, jstWeekStart, nextMondayEightJst } from "./dates";
+import {
+  getCampaignBlockReason,
+  getReleaseBlockReason,
+  MergeFieldMissingError,
+  mergeFieldsOf,
+  mergeFieldsUsedIn,
+  renderMail,
+  unsubscribeHeaders,
+  type MergeField,
+} from "./content";
+import { isWithinSendWindow, jstDayStart, jstMonthDayWeekdayLabel, jstWeekStart, nextMondayEightJst } from "./dates";
 import type { LessonIndex } from "./learned";
 import { peopleLines, reasonLabel } from "./member-labels";
 import type { MailOpsPeople, NotifyMailOps } from "./ops-alert";
@@ -691,6 +700,10 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
     }
   }
 
+  // 1人ずつの差し込み（更新日など）。送る直前に読み直す。読めない人には送らない（空のまま送らない）
+  const merge = await mergeValuesFor(deps, campaign, row);
+  if (!merge.ok) return finish(ctx, { status: "skipped", reason: merge.reason }, "skipped");
+
   if (!deps.mail) return backToQueue(ctx, "not_configured", "not_configured");
 
   // アドレスは送る直前にだけ読む（記録・ログに残さない）
@@ -702,10 +715,17 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
 
   // 配信停止のトークンにカテゴリを入れない（会員に見える URL に送り分けの区別を出さない）
   const tokenValue = createUnsubscribeToken(deps.unsubscribeSecret, row.userId);
-  const rendered = renderMail(campaign, {
-    siteUrl: deps.siteUrl,
-    unsubscribeUrl: unsubscribePageUrl(deps.siteUrl, tokenValue),
-  });
+  let rendered: ReturnType<typeof renderMail>;
+  try {
+    rendered = renderMail(campaign, {
+      siteUrl: deps.siteUrl,
+      unsubscribeUrl: unsubscribePageUrl(deps.siteUrl, tokenValue),
+      mergeValues: merge.values,
+    });
+  } catch (error) {
+    if (!(error instanceof MergeFieldMissingError)) throw error;
+    return finish(ctx, { status: "skipped", reason: "merge_field_missing" }, "skipped");
+  }
 
   // 送る直前にもう一度スイッチを見る（直前に止められたら送らない）
   const latest = effectiveMode(
@@ -768,6 +788,37 @@ async function runDelivery(ctx: Ctx): Promise<DeliveryOutcome> {
     default:
       return finish(ctx, { status: "needs_review", reason: result.code }, "needs_review");
   }
+}
+
+type MergeResult = { ok: true; values: Partial<Record<MergeField, string>> } | { ok: false; reason: string };
+
+/**
+ * 1人ずつの差し込みの値を、送る直前に読む（更新前の声かけの更新日）。
+ * - 全員分の行: その人の今の契約の次の更新日（current_period_end）を読み直す。読めなければ renewal_date_unavailable で送らない
+ * - オーナー確認用の行: オーナーの契約の更新日があればそれ、無ければ「今日の朝に届く人が見る日付」（今日 + 更新の何日前か）。
+ *   見た目を確かめるための行で、オーナーは3ヶ月プランとは限らないため
+ * - 本文が、この文面で使ってよい欄以外を使っていたら送らない（承認の検査でも止まる。念のため）
+ */
+async function mergeValuesFor(deps: MailDeps, campaign: Campaign, row: DeliveryRow): Promise<MergeResult> {
+  const used = mergeFieldsUsedIn(campaign.body);
+  if (used.length === 0) return { ok: true, values: {} };
+  const allowed = new Set<string>(mergeFieldsOf(campaign));
+  if (used.some((f) => !allowed.has(f))) return { ok: false, reason: "merge_field_missing" };
+  const values: Partial<Record<MergeField, string>> = {};
+  if (used.includes("renewal_date")) {
+    const member = await deps.store.getPaidMember(row.userId);
+    const end = member?.currentPeriodEnd ?? null;
+    if (end instanceof Date && Number.isFinite(end.getTime())) {
+      values.renewal_date = jstMonthDayWeekdayLabel(end);
+    } else if (row.audience === "owner") {
+      const def = isStandingKey(campaign.standingKey) ? STANDING_TARGETS[campaign.standingKey] : undefined;
+      const daysBefore = def && def.anchor === "renewal" ? def.daysBeforeRenewal : 21;
+      values.renewal_date = jstMonthDayWeekdayLabel(new Date(jstDayStart(deps.now()).getTime() + daysBefore * DAY_MS));
+    } else {
+      return { ok: false, reason: "renewal_date_unavailable" };
+    }
+  }
+  return { ok: true, values };
 }
 
 async function notifyReleaseHold(deps: MailDeps, label: string, reason: string, rows: number) {

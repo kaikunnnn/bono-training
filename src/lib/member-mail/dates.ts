@@ -68,3 +68,11 @@ export function tenureBucket(createdAt: Date | null, now: Date): string {
   if (months < 12) return "6_12m";
   return "12m_plus";
 }
+
+const JST_WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"] as const;
+
+/** 日本時間の「12月11日（金）」（更新前の声かけに差し込む更新日。ロケールに頼らず +9時間で数える） */
+export function jstMonthDayWeekdayLabel(at: Date): string {
+  const shifted = new Date(at.getTime() + JST_OFFSET_MS);
+  return `${shifted.getUTCMonth() + 1}月${shifted.getUTCDate()}日（${JST_WEEKDAYS[shifted.getUTCDay()]}）`;
+}

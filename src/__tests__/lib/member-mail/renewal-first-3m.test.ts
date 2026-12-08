@@ -5,17 +5,30 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 vi.mock("server-only", () => ({}));
-import { fromMarkerOf, getCampaignBlockReason, renderMail, unsubscribeHeaders } from "@/lib/member-mail/content";
+import {
+  fromMarkerOf,
+  getCampaignBlockReason,
+  MergeFieldMissingError,
+  mergeFieldsOf,
+  mergeFieldsUsedIn,
+  renderMail,
+  UNSUBSCRIBE_SCOPE_LINE,
+  unsubscribeHeaders,
+} from "@/lib/member-mail/content";
+import { jstMonthDayWeekdayLabel } from "@/lib/member-mail/dates";
 import { manualHoldsStaleNote, prepareCampaign, runSendBatch } from "@/lib/member-mail/process";
 import { RENEWAL_FIRST_3M_COPY } from "@/lib/member-mail/standing-copy";
 import {
   addMonthsClamped,
+  excludeByLearning,
+  RENEWAL_EXCLUDE_RECENT_LEARNERS,
+  renewalFirst3mExclusions,
   isFirstRenewal,
   isRenewalDue,
   RENEWAL_FIRST_3M_TARGET,
   STANDING_CAP_MAX,
 } from "@/lib/member-mail/targets";
-import { FROM_OF_KIND, type Campaign, type MemberCandidate, type ProgressEvent } from "@/lib/member-mail/types";
+import { FROM_OF_KIND, UNSUBSCRIBE_SCOPE, type Campaign, type MemberCandidate, type ProgressEvent } from "@/lib/member-mail/types";
 import { createUnsubscribeToken, oneClickUrl, unsubscribePageUrl } from "@/lib/member-mail/unsubscribe-token";
 import {
   approvedCampaign,
@@ -457,6 +470,17 @@ describe("週1通の上限: 更新前の声かけは数えない・止められ�
   });
 });
 
+/** 契約の1回目の読み（送る直前の見直し）はそのまま、2回目以降（差し込み）だけ更新日を差し替える */
+function breakPeriodEndAfterFirstRead(store: MemStore, broken: Date | null) {
+  const real = store.getPaidMember.bind(store);
+  let reads = 0;
+  vi.spyOn(store, "getPaidMember").mockImplementation(async (userId: string) => {
+    const m = await real(userId);
+    reads += 1;
+    return m && reads > 1 ? { ...m, currentPeriodEnd: broken } : m;
+  });
+}
+
 describe("送る直前の見直し（選ぶときと同じ条件）", () => {
   async function enqueued() {
     const { store } = seedStore();
@@ -496,12 +520,42 @@ describe("送る直前の見直し（選ぶときと同じ条件）", () => {
     expect(store.deliveries[0]).toMatchObject({ status: "skipped", reason: "test_account" });
   });
 
-  it("何も変わっていなければ送る。リンクに email_pw が付く", async () => {
+  it("何も変わっていなければ送る。更新日（日本時間・曜日つき）がその人の分だけ入る", async () => {
     const store = await enqueued();
     const mail = await sendNow(store);
     expect(mail.sent).toHaveLength(1);
-    expect(mail.sent[0].html).toContain("https://www.bo-no.design/mypage?from=email_pw");
+    // 更新日 2027-01-05 10:00 JST（火）
+    expect(mail.sent[0].text).toContain("【次回の更新日】\n1月5日（火）\n");
+    expect(mail.sent[0].html).toContain("【次回の更新日】<br>1月5日（火）</p>");
+    expect(mail.sent[0].text).not.toContain("{{");
+    expect(mail.sent[0].html).toContain('href="https://cal.com/takumikai/skillup-30"');
     expect(mail.sent[0].tags).toContainEqual({ name: "kind", value: "renewal" });
+  });
+
+  it("更新日は送る直前に読み直す（書き出したあとに変わったら新しい日付）", async () => {
+    const store = await enqueued();
+    store.members[0].currentPeriodEnd = jst("2027-01-04T23:34:00"); // 窓の中のまま1日早まった
+    const mail = await sendNow(store);
+    expect(mail.sent).toHaveLength(1);
+    expect(mail.sent[0].text).toContain("1月4日（月）");
+    expect(mail.sent[0].text).not.toContain("1月5日");
+  });
+
+  it("送る直前に更新日が読めなければ送らない（空の日付で送らない）。理由 renewal_date_unavailable", async () => {
+    const store = await enqueued();
+    // 送る直前の見直し（1回目の読み）は通し、差し込みのために読み直したとき（2回目）だけ更新日が無い
+    breakPeriodEndAfterFirstRead(store, null);
+    const mail = await sendNow(store);
+    expect(mail.sent).toHaveLength(0);
+    expect(store.deliveries[0]).toMatchObject({ status: "skipped", reason: "renewal_date_unavailable" });
+  });
+
+  it("更新日が壊れた日付（Invalid Date）でも送らない", async () => {
+    const store = await enqueued();
+    breakPeriodEndAfterFirstRead(store, new Date(Number.NaN));
+    const mail = await sendNow(store);
+    expect(mail.sent).toHaveLength(0);
+    expect(store.deliveries[0]).toMatchObject({ status: "skipped", reason: "renewal_date_unavailable" });
   });
 
   it("送る直前に連絡済みの表が読めなければ送らずに待たせる", async () => {
@@ -598,52 +652,106 @@ describe("スイッチ", () => {
 });
 
 describe("更新前の声かけの文面", () => {
-  const BANNED = ["来ていません", "止まって", "しばらく", "学んでいない", "学んでいません", "久しぶり", "離れて", "見ていない", "進んでいない", "ボタン", "更新", "解約", "支払"];
+  // 更新日は知らせるだけ: 続け方・やめ方・締め切り・迷い・返信のお願いは書かない（2026-12-08 オーナーの決まり）
+  const BANNED = [
+    "来ていません", "止まって", "しばらく", "学んでいない", "学んでいません", "久しぶり", "離れて", "見ていない", "進んでいない",
+    "解約", "支払", "やめる", "締め切り", "までに", "迷っ", "返信", "ご返信", "このメールに", "mypage",
+  ];
 
-  it("確定版の文面そのまま（件名・プレヘッダー・本文）", () => {
-    expect(RENEWAL_FIRST_3M_COPY.subject).toBe("次にやるレッスン、マイページで選べます");
-    expect(RENEWAL_FIRST_3M_COPY.preheader).toBe("決めきれないときは、30分の相談もできます");
+  it("2026-12-08 オーナー決定の文面そのまま（件名・本文。プレヘッダーは無し）", () => {
+    expect(RENEWAL_FIRST_3M_COPY.subject).toBe("【お知らせ】次回更新日とスキルアップ相談のご案内");
+    expect(RENEWAL_FIRST_3M_COPY.preheader).toBe("");
     expect(RENEWAL_FIRST_3M_COPY.body).toBe(
       [
-        "カイクンです。",
+        "こんにちは、カイクンです🙋",
+        "更新日とご案内のお知らせです。",
         "",
-        "マイページには、進めているレッスンと、その次に読む記事が並んでいます。まだどれも始めていなければ、そこからレッスンの一覧に移れます。",
-        "次になにをやるか決めるときは、まずここを開いてみてください。",
+        "【次回の更新日】",
+        "{{renewal_date}}",
         "",
-        "[マイページを開く](https://www.bo-no.design/mypage)",
+        "【スキルアップの進め方を相談できます】",
+        "デザインをもっと上達させたい、現場で活躍できる力をつけたい。",
+        "そんな目標に向けて、あなたに合ったスキルアップの計画を一緒に立てます（30分・無料・オンライン）。",
         "",
-        "ひとりで決めきれないときは、30分話しながら一緒に考えることもできます（無料）。",
+        "予約のときに、今の悩みや状態を少しだけ教えてください。それをもとに、どのレッスンをどの順で進めるといいかを考えておきます。",
+        "「次は何に取り組もうかな」くらいの段階でも大丈夫です。気軽にどうぞ。",
         "",
-        "[30分の相談を予約する](https://cal.com/takumikai/30min)",
+        "→ 30分の相談を予約する",
+        "[https://cal.com/takumikai/skillup-30](https://cal.com/takumikai/skillup-30)",
         "",
         "BONO　カイクン",
       ].join("\n"),
     );
   });
 
-  it("行動を見ていると受け取れる言葉・更新や支払いの話を使わない", () => {
+  it("やめるきっかけになる言い方・返信のお願い・古いリンク（マイページ・30min）を使わない", () => {
     const all = `${RENEWAL_FIRST_3M_COPY.subject}\n${RENEWAL_FIRST_3M_COPY.preheader}\n${RENEWAL_FIRST_3M_COPY.body}`;
     for (const word of BANNED) expect(all, word).not.toContain(word);
+    expect(all).not.toContain("cal.com/takumikai/30min");
   });
 
-  it("送れる形（承認すれば送れる）。お便りの調子", () => {
+  it("送れる形（承認すれば送れる）。差し込み欄は renewal_date だけ", () => {
     expect(getCampaignBlockReason(renewalCampaign())).toBeNull();
-    expect(RENEWAL_FIRST_3M_COPY.body.startsWith("カイクンです。")).toBe(true);
+    expect(mergeFieldsUsedIn(RENEWAL_FIRST_3M_COPY.body)).toEqual(["renewal_date"]);
+    expect(mergeFieldsOf(renewalCampaign())).toEqual(["renewal_date"]);
+    expect(RENEWAL_FIRST_3M_COPY.body.startsWith("こんにちは、カイクンです🙋")).toBe(true);
     expect(RENEWAL_FIRST_3M_COPY.body.endsWith("BONO　カイクン")).toBe(true);
   });
 
-  it("リンクの印は renewal の email_pw（BONO のリンクだけ。予約サイトには付かない）。種類・カテゴリの名前は出ない", () => {
+  it("ほかの欄（{{name}} など）や、ほかの文面の {{renewal_date}} は今までどおり仮の文字として止める", () => {
+    expect(getCampaignBlockReason(renewalCampaign({ body: `${RENEWAL_FIRST_3M_COPY.body}\n{{name}}` }))).toBe("message_placeholder");
+    expect(getCampaignBlockReason(renewalCampaign({ subject: "{{renewal_date}}のお知らせ" }))).toBe("message_placeholder");
+    expect(getCampaignBlockReason(renewalCampaign({ standingKey: "onboarding_day2" }))).toBe("message_placeholder");
+    expect(getCampaignBlockReason(renewalCampaign({ standingKey: null }))).toBe("message_placeholder");
+  });
+
+  it("差し込みの値が無い・空なら組み立てない（空の日付のメールを作らない）", () => {
+    const opts = { siteUrl: SITE, unsubscribeUrl: unsubscribePageUrl(SITE, createUnsubscribeToken(SECRET, uid(1))) };
+    expect(() => renderMail(renewalCampaign(), opts)).toThrow(MergeFieldMissingError);
+    expect(() => renderMail(renewalCampaign(), { ...opts, mergeValues: { renewal_date: "  " } })).toThrow(MergeFieldMissingError);
+    const r = renderMail(renewalCampaign(), { ...opts, mergeValues: { renewal_date: "12月11日（金）" } });
+    expect(r.text).toContain("【次回の更新日】\n12月11日（金）\n");
+  });
+
+  it("予約のリンクは文面どおり URL を1回だけ見せる（印は付かない）。種類・カテゴリの名前は出ない", () => {
     expect(fromMarkerOf(renewalCampaign())).toBe(FROM_OF_KIND.renewal);
-    expect(FROM_OF_KIND.renewal).toBe("email_pw");
     const token = createUnsubscribeToken(SECRET, uid(1));
-    const r = renderMail(renewalCampaign(), { siteUrl: SITE, unsubscribeUrl: unsubscribePageUrl(SITE, token) });
-    expect(r.html).toContain("https://www.bo-no.design/mypage?from=email_pw");
-    expect(r.html).toContain('href="https://cal.com/takumikai/30min"');
+    const r = renderMail(renewalCampaign(), {
+      siteUrl: SITE,
+      unsubscribeUrl: unsubscribePageUrl(SITE, token),
+      mergeValues: { renewal_date: "12月11日（金）" },
+    });
+    expect(r.subject).toBe("【お知らせ】次回更新日とスキルアップ相談のご案内");
+    expect(r.html).toContain('href="https://cal.com/takumikai/skillup-30"');
+    expect(r.html).not.toContain("display:none"); // プレヘッダー無し
+    expect(r.text).toContain("→ 30分の相談を予約する\nhttps://cal.com/takumikai/skillup-30\n");
+    expect(r.text).not.toContain("skillup-30（");
     const visible = `${r.subject}\n${r.html}\n${r.text}\n${JSON.stringify(unsubscribeHeaders(oneClickUrl(SITE, token)))}`.toLowerCase();
     for (const word of ["comeback", "renewal", "signup", "winback", "notice", "onboarding", "standing", "first_3m"]) {
       expect(visible, word).not.toContain(word);
     }
     expect(r.text).toContain("このメールは、BONOの会員の方にお送りしています。");
+  });
+
+  it("配信停止の案内に「お知らせメールはすべて届かなくなる」が出る（HTML・テキストの両方）", () => {
+    const r = renderMail(renewalCampaign(), {
+      siteUrl: SITE,
+      unsubscribeUrl: unsubscribePageUrl(SITE, createUnsubscribeToken(SECRET, uid(1))),
+      mergeValues: { renewal_date: "12月11日（金）" },
+    });
+    expect(UNSUBSCRIBE_SCOPE).toBe("all");
+    expect(r.text).toContain(UNSUBSCRIBE_SCOPE_LINE);
+    expect(r.html).toContain(UNSUBSCRIBE_SCOPE_LINE);
+  });
+
+  it("文面の差し替え用 SQL（版2）: UPDATE だけで、件名・プレヘッダー・本文がコードの写しと一致する。承認・スイッチは触らない", () => {
+    const sql = readFileSync(path.resolve(__dirname, "../../../../scripts/member-mail/update-renewal-first-3m-v2.sql"), "utf8");
+    expect(sql.split("$body$")[1]).toBe(RENEWAL_FIRST_3M_COPY.body);
+    expect(sql).toContain(`SET subject = '${RENEWAL_FIRST_3M_COPY.subject}',`);
+    expect(sql).toContain("preheader = '',");
+    expect(sql).toContain("WHERE standing_key = 'renewal_first_3m';");
+    const statements = sql.replace(/^--.*$/gm, "");
+    expect(statements).not.toMatch(/\bINSERT\b|\bDELETE\b|member_mail_approve_campaign|standing_mode|scheduled_at|kind_settings|member_mail_settings/);
   });
 
   it("登録用の SQL の本文・件名・プレヘッダーがコードの写しと一致し、INSERT だけ。止め方が書いてある", () => {
@@ -676,5 +784,83 @@ describe("更新前の声かけの文面", () => {
     expect(sql).toContain("ALTER TABLE public.member_mail_manual_holds ENABLE ROW LEVEL SECURITY;");
     expect(sql).toContain("REVOKE ALL ON public.member_mail_manual_holds FROM anon, authenticated;");
     expect(sql).not.toMatch(/\b(DROP|UPDATE|GRANT|CREATE POLICY)\b|DELETE FROM/);
+  });
+});
+
+describe("更新日の差し込み（日本時間の日付と曜日）", () => {
+  it.each([
+    ["2026-12-11T05:36:00", "12月11日（金）"],
+    ["2026-12-24T00:57:00", "12月24日（木）"], // 日付が変わってすぐ（UTC ではまだ 12/23）
+    ["2027-01-01T23:34:00", "1月1日（金）"], // 夜遅く（UTC でも 1/1）
+    ["2027-01-01T00:10:00", "1月1日（金）"], // UTC では前の年の 12/31
+    ["2026-12-31T23:59:59", "12月31日（木）"],
+  ])("%s（日本時間）→ %s", (at, label) => {
+    expect(jstMonthDayWeekdayLabel(jst(at))).toBe(label);
+  });
+
+  it("オーナー確認用の1通: オーナーが契約していなければ「今日 + 21日」の日付が入る（空にしない）", async () => {
+    const { store } = seedStore({ standingMode: "owner" });
+    addPerson(store, 1);
+    store.settings.ownerUserIds = [uid(99)];
+    store.emails.set(uid(99), "owner-check@example.invalid");
+    const mail = new FakeMail();
+    await morningRun(store, mail, SEND); // 12/15 の朝 → 21日後は 2027-01-05（火）
+    expect(sentTo(mail)).toEqual(["owner-check@example.invalid"]);
+    expect(mail.sent[0].text).toContain("【次回の更新日】\n1月5日（火）\n");
+  });
+
+  it("オーナー確認用の1通: オーナーに契約があれば、その更新日が入る", async () => {
+    const { store } = seedStore({ standingMode: "owner" });
+    store.settings.ownerUserIds = [uid(99)];
+    store.members.push(member(99, { duration: 1, currentPeriodEnd: jst("2026-12-20T09:00:00") }));
+    store.emails.set(uid(99), "owner-check@example.invalid");
+    const mail = new FakeMail();
+    await morningRun(store, mail, SEND);
+    expect(mail.sent).toHaveLength(1);
+    expect(mail.sent[0].text).toContain("【次回の更新日】\n12月20日（日）\n");
+  });
+});
+
+describe("スイッチ: 送る日の前14日に学んだ人を外すか（RENEWAL_EXCLUDE_RECENT_LEARNERS）", () => {
+  it("既定は true（外す）。並びに「学んだ」が入っている", () => {
+    expect(RENEWAL_EXCLUDE_RECENT_LEARNERS).toBe(true);
+    expect(RENEWAL_FIRST_3M_TARGET.exclusions).toContain(excludeByLearning);
+  });
+
+  it("false にすると「学んだ」だけが抜け、ほかの順は変わらない", () => {
+    const on = renewalFirst3mExclusions(true);
+    const off = renewalFirst3mExclusions(false);
+    expect(off).not.toContain(excludeByLearning);
+    expect(off).toEqual(on.filter((e) => e !== excludeByLearning));
+  });
+
+  describe("false のとき（選ぶとき・送る直前の両方に効く）", () => {
+    const original = RENEWAL_FIRST_3M_TARGET.exclusions;
+    beforeEach(() => {
+      (RENEWAL_FIRST_3M_TARGET as { exclusions: readonly unknown[] }).exclusions = renewalFirst3mExclusions(false);
+    });
+    afterEach(() => {
+      (RENEWAL_FIRST_3M_TARGET as { exclusions: readonly unknown[] }).exclusions = original;
+    });
+
+    it("最近学んだ人も選ばれ、書き出したあとに学んでも送る直前に止まらない", async () => {
+      const { store } = seedStore();
+      addPerson(store, 1);
+      addPerson(store, 2);
+      store.progress.push(learnedEvent(uid(1), jst("2026-12-10T20:00:00")));
+      const r = await prepareAt(store);
+      expect(r).toMatchObject({ outcome: "enqueued", inserted: 2 });
+      store.progress.push(learnedEvent(uid(2), jst("2026-12-15T07:30:00")));
+      const mail = new FakeMail();
+      await runSendBatch(depsAt(store, mail, SEND));
+      expect(sentTo(mail)).toEqual(["member1@example.invalid", "member2@example.invalid"]);
+    });
+
+    it("ほかの除外（解約予約）はそのまま効く", async () => {
+      const { store } = seedStore();
+      addPerson(store, 1, START, { cancelAtPeriodEnd: true });
+      const r = await prepareAt(store);
+      expect(r).toMatchObject({ outcome: "enqueued", inserted: 0 });
+    });
   });
 });
