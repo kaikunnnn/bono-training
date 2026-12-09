@@ -6,6 +6,7 @@
  *   - 見出し "## 文字" → 太字の1行 "*文字*"
  *   - 箇条書き "- 文字" → "• 文字"（Slack の mrkdwn には箇条書きの記法が無いため、記号で残す）
  *   - リンク [文字](https://...) → <https://...|文字>
+ *   - ボタン「ボタン：[文字](https://...)」→ 太字のリンク *<https://...|文字>*（Slack の文字ではボタンを作れないため）
  *   - 段落は空行、段落の中の改行はそのまま
  *   - &, <, > はエスケープする（Slack の決まり）
  * 配信停止の法定表示（メールの末尾）は付けない。代わりに「通知設定でオフにできる」の1行を最後に付ける。
@@ -43,6 +44,7 @@ function inlineSlack(line: string): string {
 /** Slack の DM 1通分の文字 */
 export function renderSlackDm(campaign: Pick<Campaign, "subject" | "body">, opts: { siteUrl: string }): string {
   const blocks = parseBlocks(campaign.body).map((b) => {
+    if (b.type === "button") return `*${inlineSlack(`[${b.lines[0]}](${b.lines[1]})`)}*`;
     if (b.type === "h") return `*${inlineSlack(b.lines[0])}*`;
     if (b.type === "ul") return b.lines.map((l) => `• ${inlineSlack(l)}`).join("\n");
     return b.lines.map(inlineSlack).join("\n");

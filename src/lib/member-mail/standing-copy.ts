@@ -103,8 +103,9 @@ BONO　カイクン`,
 
 /**
  * 3ヶ月プランの初回の更新前の声かけ（更新の21日前の朝・kind=renewal）。登録は scripts/member-mail/register-renewal-first-3m.sql、
- * 本番の版1からの差し替えは scripts/member-mail/update-renewal-first-3m-v2.sql。
- * 2026-12-08 オーナー決定の文面（手で送った4通と同じ形）をそのまま。プレヘッダーは無し（本文の書き出しがそのまま出る）。
+ * 本番の版1→版2は scripts/member-mail/update-renewal-first-3m-v2.sql、版2→版3は update-renewal-first-3m-v3.sql。
+ * 言葉は 2026-12-08 オーナー決定の文面（手で送った4通と同じ）のまま。プレヘッダーは無し（本文の書き出しがそのまま出る）。
+ * 版3（2026-12-09 オーナー決定）: 言葉は変えず、【】を見出し（## ）に、予約のリンクを横いっぱいのボタンにした（ほかのメールと同じ書き方）。
  * {{renewal_date}} には、送る直前に読んだ次の更新日（日本時間の「12月11日（金）」）が1人ずつ入る（content.ts の MERGE_FIELDS_OF_STANDING）。
  * 更新日は知らせるだけ。続け方・やめ方・締め切り・「迷っている」・返信のお願いは書かない（オーナーの決まり）。
  * リンクの印は renewal の email_pw（types.ts の FROM_OF_STANDING の説明。予約サイトには付かない）
@@ -116,18 +117,19 @@ export const RENEWAL_FIRST_3M_COPY = {
   body: `こんにちは、カイクンです🙋
 更新日とご案内のお知らせです。
 
-【次回の更新日】
+## 次回の更新日
+
 {{renewal_date}}
 
-【スキルアップの進め方を相談できます】
+## スキルアップの進め方を相談できます
+
 デザインをもっと上達させたい、現場で活躍できる力をつけたい。
 そんな目標に向けて、あなたに合ったスキルアップの計画を一緒に立てます（30分・無料・オンライン）。
 
 予約のときに、今の悩みや状態を少しだけ教えてください。それをもとに、どのレッスンをどの順で進めるといいかを考えておきます。
 「次は何に取り組もうかな」くらいの段階でも大丈夫です。気軽にどうぞ。
 
-→ 30分の相談を予約する
-[https://cal.com/takumikai/skillup-30](https://cal.com/takumikai/skillup-30)
+ボタン：[30分の相談を予約する](https://cal.com/takumikai/skillup-30)
 
 BONO　カイクン`,
 } as const;
