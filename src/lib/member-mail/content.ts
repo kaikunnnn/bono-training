@@ -5,6 +5,8 @@
  *   - 段落は空行で区切る。段落の中の改行はそのまま改行になる
  *   - 行頭 "## " は見出し、行頭 "- " は箇条書き
  *   - リンクは [文字](https://...)。BONO のサイトへのリンクには ?from=email_xxx を自動で付ける（264 §5-10）
+ *   - 大事なリンクは、1行だけの段落に「ボタン：[文字](https://...)」と書くとボタンになる（item 47）。
+ *     印の無いリンクは今までどおり下線つきの文字のまま（送っている文面の見た目は変わらない）
  *   - HTML は書けない（すべて文字としてエスケープする）
  *
  * 末尾には必ず法定表示（特定電子メール法: 送り主・受信拒否できること・配信停止リンク・住所と問い合わせ先の場所）を付ける（264 §5-12）。
@@ -30,7 +32,12 @@ const EMAIL_COLORS = {
   bgBase: "#F9F9F7", // --bg-base
   bgSurface: "#FFFFFF", // --bg-surface
   borderLight: "#D4D6CC", // --border-light
+  ctaPrimaryBg: "#102720", // --cta-primary-bg（サイトの主ボタン）
+  textInverse: "#FAFBFB", // --text-inverse
 } as const;
+
+/** ボタンの角丸（--radius-md） */
+const EMAIL_BUTTON_RADIUS = "12px";
 
 /** 法定表示の送り主名（/tokushoho の事業者名と合わせる。264 §5-12） */
 export const SENDER_LEGAL_NAME = "カイクン（BONO）";
@@ -55,6 +62,11 @@ const AUDIENCE_LINE: Record<MailKind, string> = {
 };
 
 export const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+
+/** ボタンの行の頭（「ボタン：」。半角の「:」も受ける） */
+const BUTTON_PREFIX_RE = /^ボタン[:：]/;
+/** ボタンの1行（「ボタン：[文字](URL)」だけで、前後にほかの文字が無い） */
+const BUTTON_LINE_RE = /^ボタン[:：]\s*\[([^\]\n]+)\]\(([^)\s]+)\)$/;
 
 /**
  * 1人ずつ差し込む欄（本文に {{名前}} と書く）。常設の文面ごとに、使ってよい欄だけを決める。
@@ -117,6 +129,10 @@ export function getCampaignBlockReason(campaign: Campaign): string | null {
     if (m[1].toLowerCase() !== "https") return "message_non_https_url";
   }
   if (/\b(javascript|data|vbscript):/i.test(campaign.body)) return "message_non_https_url";
+  // 「ボタン：」で始まる行が、1行だけの段落の「ボタン：[文字](URL)」になっていない（書きまちがいを文字のまま送らない）
+  for (const b of parseBlocks(campaign.body)) {
+    if (b.type !== "button" && b.lines.some((l) => BUTTON_PREFIX_RE.test(l.trim()))) return "message_bad_button";
+  }
   return null;
 }
 
@@ -169,7 +185,8 @@ export function withFromParam(href: string, from: string, siteUrl: string): stri
 }
 
 export interface Block {
-  type: "p" | "h" | "ul";
+  /** button の lines は [文字, URL] */
+  type: "p" | "h" | "ul" | "button";
   lines: string[];
 }
 
@@ -178,7 +195,10 @@ export function parseBlocks(body: string): Block[] {
   for (const chunk of body.replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
     const lines = chunk.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
     if (lines.length === 0) continue;
-    if (lines.length === 1 && lines[0].startsWith("## ")) {
+    const button = lines.length === 1 ? lines[0].trim().match(BUTTON_LINE_RE) : null;
+    if (button) {
+      blocks.push({ type: "button", lines: [button[1], button[2]] });
+    } else if (lines.length === 1 && lines[0].startsWith("## ")) {
       blocks.push({ type: "h", lines: [lines[0].slice(3).trim()] });
     } else if (lines.every((l) => l.startsWith("- "))) {
       blocks.push({ type: "ul", lines: lines.map((l) => l.slice(2).trim()) });
@@ -286,6 +306,11 @@ export function renderMail(
 
   const bodyHtml = blocks
     .map((b) => {
+      if (b.type === "button") {
+        // メールソフトで崩れにくい「表の形で作るボタン」。押せる範囲は a 全体（横いっぱい）
+        const href = withFromParam(b.lines[1], from, opts.siteUrl);
+        return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 28px;"><tr><td align="center" style="border-radius:${EMAIL_BUTTON_RADIUS};background:${EMAIL_COLORS.ctaPrimaryBg};"><a href="${escapeHtml(href)}" style="display:block;padding:16px 20px;font-size:16px;line-height:1.4;font-weight:700;color:${EMAIL_COLORS.textInverse};text-decoration:none;text-align:center;border-radius:${EMAIL_BUTTON_RADIUS};">${escapeHtml(b.lines[0])}</a></td></tr></table>`;
+      }
       if (b.type === "h") {
         return `<h2 style="margin:28px 0 12px;font-size:18px;line-height:1.5;font-weight:700;color:${EMAIL_COLORS.textPrimary};">${inlineHtml(b.lines[0], from, opts.siteUrl)}</h2>`;
       }
@@ -329,6 +354,7 @@ ${renderFooterHtml(campaign.kind, links, audienceLineOf(campaign))}
 
   const bodyText = blocks
     .map((b) => {
+      if (b.type === "button") return `${b.lines[0]}\n${withFromParam(b.lines[1], from, opts.siteUrl)}`;
       if (b.type === "h") return `■ ${inlineText(b.lines[0], from, opts.siteUrl)}`;
       if (b.type === "ul") return b.lines.map((l) => `・${inlineText(l, from, opts.siteUrl)}`).join("\n");
       return b.lines.map((l) => inlineText(l, from, opts.siteUrl)).join("\n");

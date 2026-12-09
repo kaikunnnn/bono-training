@@ -525,8 +525,8 @@ describe("送る直前の見直し（選ぶときと同じ条件）", () => {
     const mail = await sendNow(store);
     expect(mail.sent).toHaveLength(1);
     // 更新日 2027-01-05 10:00 JST（火）
-    expect(mail.sent[0].text).toContain("【次回の更新日】\n1月5日（火）\n");
-    expect(mail.sent[0].html).toContain("【次回の更新日】<br>1月5日（火）</p>");
+    expect(mail.sent[0].text).toContain("■ 次回の更新日\n\n1月5日（火）\n");
+    expect(mail.sent[0].html).toMatch(/>次回の更新日<\/h2>\n<p [^>]*>1月5日（火）<\/p>/);
     expect(mail.sent[0].text).not.toContain("{{");
     expect(mail.sent[0].html).toContain('href="https://cal.com/takumikai/skillup-30"');
     expect(mail.sent[0].tags).toContainEqual({ name: "kind", value: "renewal" });
@@ -542,9 +542,9 @@ describe("送る直前の見直し（選ぶときと同じ条件）", () => {
     await runSendBatch(depsAt(store, mail, SEND));
     expect(mail.sent).toHaveLength(2);
     const byTo = new Map(mail.sent.map((m) => [m.to, m.text]));
-    expect(byTo.get("member1@example.invalid")).toContain("【次回の更新日】\n1月5日（火）\n");
+    expect(byTo.get("member1@example.invalid")).toContain("■ 次回の更新日\n\n1月5日（火）\n");
     expect(byTo.get("member1@example.invalid")).not.toContain("1月4日");
-    expect(byTo.get("member2@example.invalid")).toContain("【次回の更新日】\n1月4日（月）\n");
+    expect(byTo.get("member2@example.invalid")).toContain("■ 次回の更新日\n\n1月4日（月）\n");
     expect(byTo.get("member2@example.invalid")).not.toContain("1月5日");
   });
 
@@ -674,7 +674,28 @@ describe("更新前の声かけの文面", () => {
     "解約", "支払", "やめる", "締め切り", "までに", "迷っ", "返信", "ご返信", "このメールに", "mypage",
   ];
 
-  it("2026-12-08 オーナー決定の文面そのまま（件名・本文。プレヘッダーは無し）", () => {
+  /** 版2（2026-12-08 オーナー決定。本番に入っている版。版3の UPDATE が当たる前の本文） */
+  const V2_BODY = [
+    "こんにちは、カイクンです🙋",
+    "更新日とご案内のお知らせです。",
+    "",
+    "【次回の更新日】",
+    "{{renewal_date}}",
+    "",
+    "【スキルアップの進め方を相談できます】",
+    "デザインをもっと上達させたい、現場で活躍できる力をつけたい。",
+    "そんな目標に向けて、あなたに合ったスキルアップの計画を一緒に立てます（30分・無料・オンライン）。",
+    "",
+    "予約のときに、今の悩みや状態を少しだけ教えてください。それをもとに、どのレッスンをどの順で進めるといいかを考えておきます。",
+    "「次は何に取り組もうかな」くらいの段階でも大丈夫です。気軽にどうぞ。",
+    "",
+    "→ 30分の相談を予約する",
+    "[https://cal.com/takumikai/skillup-30](https://cal.com/takumikai/skillup-30)",
+    "",
+    "BONO　カイクン",
+  ].join("\n");
+
+  it("版3（2026-12-09）: 言葉は版2のまま、【】を見出しに・予約のリンクをボタンにした（件名・本文。プレヘッダーは無し）", () => {
     expect(RENEWAL_FIRST_3M_COPY.subject).toBe("【お知らせ】次回更新日とスキルアップ相談のご案内");
     expect(RENEWAL_FIRST_3M_COPY.preheader).toBe("");
     expect(RENEWAL_FIRST_3M_COPY.body).toBe(
@@ -682,22 +703,34 @@ describe("更新前の声かけの文面", () => {
         "こんにちは、カイクンです🙋",
         "更新日とご案内のお知らせです。",
         "",
-        "【次回の更新日】",
+        "## 次回の更新日",
+        "",
         "{{renewal_date}}",
         "",
-        "【スキルアップの進め方を相談できます】",
+        "## スキルアップの進め方を相談できます",
+        "",
         "デザインをもっと上達させたい、現場で活躍できる力をつけたい。",
         "そんな目標に向けて、あなたに合ったスキルアップの計画を一緒に立てます（30分・無料・オンライン）。",
         "",
         "予約のときに、今の悩みや状態を少しだけ教えてください。それをもとに、どのレッスンをどの順で進めるといいかを考えておきます。",
         "「次は何に取り組もうかな」くらいの段階でも大丈夫です。気軽にどうぞ。",
         "",
-        "→ 30分の相談を予約する",
-        "[https://cal.com/takumikai/skillup-30](https://cal.com/takumikai/skillup-30)",
+        "ボタン：[30分の相談を予約する](https://cal.com/takumikai/skillup-30)",
         "",
         "BONO　カイクン",
       ].join("\n"),
     );
+    // 書き方の記号と予約の URL を除いた言葉は、版2と同じ
+    const words = (b: string) =>
+      b
+        .replace(/^## /gm, "")
+        .replace(/[【】]/g, "")
+        .replace(/^→ /gm, "")
+        .replace(/ボタン：\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/\[(https:[^\]]+)\]\(\1\)/g, "")
+        .replace(/\n+/g, "\n")
+        .trim();
+    expect(words(RENEWAL_FIRST_3M_COPY.body)).toBe(words(V2_BODY));
   });
 
   it("やめるきっかけになる言い方・返信のお願い・古いリンク（マイページ・30min）を使わない", () => {
@@ -726,10 +759,10 @@ describe("更新前の声かけの文面", () => {
     expect(() => renderMail(renewalCampaign(), opts)).toThrow(MergeFieldMissingError);
     expect(() => renderMail(renewalCampaign(), { ...opts, mergeValues: { renewal_date: "  " } })).toThrow(MergeFieldMissingError);
     const r = renderMail(renewalCampaign(), { ...opts, mergeValues: { renewal_date: "12月11日（金）" } });
-    expect(r.text).toContain("【次回の更新日】\n12月11日（金）\n");
+    expect(r.text).toContain("■ 次回の更新日\n\n12月11日（金）\n");
   });
 
-  it("予約のリンクは文面どおり URL を1回だけ見せる（印は付かない）。種類・カテゴリの名前は出ない", () => {
+  it("予約のリンクは横いっぱいのボタン（テキスト版は文字と URL を1回だけ。印は付かない）。種類・カテゴリの名前は出ない", () => {
     expect(fromMarkerOf(renewalCampaign())).toBe(FROM_OF_KIND.renewal);
     const token = createUnsubscribeToken(SECRET, uid(1));
     const r = renderMail(renewalCampaign(), {
@@ -739,8 +772,15 @@ describe("更新前の声かけの文面", () => {
     });
     expect(r.subject).toBe("【お知らせ】次回更新日とスキルアップ相談のご案内");
     expect(r.html).toContain('href="https://cal.com/takumikai/skillup-30"');
+    expect(r.html).toMatch(/<a href="https:\/\/cal\.com\/takumikai\/skillup-30" style="display:block;[^"]*">30分の相談を予約する<\/a>/);
+    expect(r.html).toContain("background:#102720;");
+    expect(r.html).toContain(">次回の更新日</h2>");
+    expect(r.html).toContain(">スキルアップの進め方を相談できます</h2>");
+    expect(r.html).not.toContain("ボタン：");
+    expect(r.html).not.toMatch(/【次回|【スキル/);
     expect(r.html).not.toContain("display:none"); // プレヘッダー無し
-    expect(r.text).toContain("→ 30分の相談を予約する\nhttps://cal.com/takumikai/skillup-30\n");
+    expect(r.text).toContain("30分の相談を予約する\nhttps://cal.com/takumikai/skillup-30\n");
+    expect(r.text).not.toContain("ボタン：");
     expect(r.text).not.toContain("skillup-30（");
     const visible = `${r.subject}\n${r.html}\n${r.text}\n${JSON.stringify(unsubscribeHeaders(oneClickUrl(SITE, token)))}`.toLowerCase();
     for (const word of ["comeback", "renewal", "signup", "winback", "notice", "onboarding", "standing", "first_3m"]) {
@@ -762,7 +802,7 @@ describe("更新前の声かけの文面", () => {
 
   it("文面の差し替え用 SQL（版2）: UPDATE だけで、件名・プレヘッダー・本文がコードの写しと一致する。承認・スイッチは触らない", () => {
     const sql = readFileSync(path.resolve(__dirname, "../../../../scripts/member-mail/update-renewal-first-3m-v2.sql"), "utf8");
-    expect(sql.split("$body$")[1]).toBe(RENEWAL_FIRST_3M_COPY.body);
+    expect(sql.split("$body$")[1]).toBe(V2_BODY);
     expect(sql).toContain(`SET subject = '${RENEWAL_FIRST_3M_COPY.subject}',`);
     expect(sql).toContain("preheader = '',");
     const statements = sql.replace(/^--.*$/gm, "");
@@ -774,6 +814,18 @@ describe("更新前の声かけの文面", () => {
     }
     expect(sql.match(/^-- +13\. /m)).toBeNull();
     expect(statements).not.toMatch(/\bINSERT\b|\bDELETE\b|member_mail_approve_campaign|standing_mode|scheduled_at|kind_settings|member_mail_settings/);
+  });
+
+  it("文面の差し替え用 SQL（版3）: UPDATE だけで、本文がコードの写しと一致し、版2のときだけ当たる。承認・スイッチは触らない", () => {
+    const sql = readFileSync(path.resolve(__dirname, "../../../../scripts/member-mail/update-renewal-first-3m-v3.sql"), "utf8");
+    expect(sql.split("$body$")[1]).toBe(RENEWAL_FIRST_3M_COPY.body);
+    expect(sql).toContain(`SET subject = '${RENEWAL_FIRST_3M_COPY.subject}',`);
+    expect(sql).toContain("preheader = '',");
+    const statements = sql.replace(/^--.*$/gm, "");
+    expect(statements).toContain("$body$\n WHERE standing_key = 'renewal_first_3m'\n   AND content_version = 2;\n");
+    expect(statements).not.toMatch(/\bINSERT\b|\bDELETE\b|member_mail_approve_campaign|standing_mode|scheduled_at|kind_settings|member_mail_settings/);
+    // 承認は版3を指定する手順になっている
+    expect(sql).toContain("member_mail_approve_campaign(id, 3)");
   });
 
   it("登録用の SQL の本文・件名・プレヘッダーがコードの写しと一致し、INSERT だけ。止め方が書いてある", () => {
@@ -828,7 +880,7 @@ describe("更新日の差し込み（日本時間の日付と曜日）", () => {
     const mail = new FakeMail();
     await morningRun(store, mail, SEND); // 12/15 の朝 → 21日後は 2027-01-05（火）
     expect(sentTo(mail)).toEqual(["owner-check@example.invalid"]);
-    expect(mail.sent[0].text).toContain("【次回の更新日】\n1月5日（火）\n");
+    expect(mail.sent[0].text).toContain("■ 次回の更新日\n\n1月5日（火）\n");
   });
 
   it("オーナー確認用の1通: オーナーに契約があれば、その更新日が入る", async () => {
@@ -839,7 +891,7 @@ describe("更新日の差し込み（日本時間の日付と曜日）", () => {
     const mail = new FakeMail();
     await morningRun(store, mail, SEND);
     expect(mail.sent).toHaveLength(1);
-    expect(mail.sent[0].text).toContain("【次回の更新日】\n12月20日（日）\n");
+    expect(mail.sent[0].text).toContain("■ 次回の更新日\n\n12月20日（日）\n");
   });
 });
 

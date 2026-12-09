@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { getCampaignBlockReason, renderMail, withFromParam } from "@/lib/member-mail/content";
+import { renderSlackDm } from "@/lib/member-mail/slack-mrkdwn";
+import { ONBOARDING_DAY2_COPY, ONBOARDING_DAY5_COPY, ONBOARDING_DAY9_COPY } from "@/lib/member-mail/standing-copy";
 import { jstWeekStart, isWithinSendWindow } from "@/lib/member-mail/dates";
 import { createLegacyUnsubscribeTokenV1, verifyUnsubscribeToken } from "@/lib/member-mail/unsubscribe-token";
 import { approvedCampaign, SECRET, SITE, uid } from "./helpers";
@@ -79,5 +81,59 @@ describe("日本時間の区切り", () => {
     expect(isWithinSendWindow(new Date("2026-11-08T23:00:00Z"), 8, 21)).toBe(true); // 8:00 JST
     expect(isWithinSendWindow(new Date("2026-11-08T22:59:00Z"), 8, 21)).toBe(false); // 7:59 JST
     expect(isWithinSendWindow(new Date("2026-11-09T12:00:00Z"), 8, 21)).toBe(false); // 21:00 JST
+  });
+});
+
+describe("ボタン（「ボタン：[文字](URL)」の1行だけの段落。item 47）", () => {
+  const opts = { siteUrl: SITE, unsubscribeUrl: `${SITE}/u` };
+
+  it("横いっぱいの深い緑のボタンになる。サイトへのリンクには印が付く。テキスト版は文字と URL を別の行に", () => {
+    const body = "本文です。\n\nボタン：[レッスンを開く](https://www.bo-no.design/lessons/a)\n\nおわり";
+    expect(getCampaignBlockReason(approvedCampaign({ body }))).toBeNull();
+    const r = renderMail(approvedCampaign({ body }), opts);
+    expect(r.html).toMatch(
+      /<td align="center" style="border-radius:12px;background:#102720;"><a href="https:\/\/www\.bo-no\.design\/lessons\/a\?from=email_weekly" style="display:block;[^"]*color:#FAFBFB;[^"]*">レッスンを開く<\/a><\/td>/,
+    );
+    expect(r.html).toContain('<table role="presentation" width="100%"');
+    expect(r.html).not.toContain("ボタン：");
+    expect(r.text).toContain("\n\nレッスンを開く\nhttps://www.bo-no.design/lessons/a?from=email_weekly\n\nおわり");
+    expect(r.text).not.toContain("ボタン：");
+    // 半角の「:」・前後の空白も受ける
+    const r2 = renderMail(approvedCampaign({ body: "  ボタン: [予約する](https://example.invalid/a)  " }), opts);
+    expect(r2.html).toContain(">予約する</a></td>");
+  });
+
+  it("ボタンの文字は HTML としてエスケープされる", () => {
+    const r = renderMail(approvedCampaign({ body: "ボタン：[<b>押す</b>](https://example.invalid/a)" }), opts);
+    expect(r.html).toContain("&lt;b&gt;押す&lt;/b&gt;</a>");
+  });
+
+  it("書きまちがい（リンクが無い・ほかの文字がある・段落にほかの行がある・箇条書きの中）は送らない。https 以外も送らない", () => {
+    for (const body of [
+      "ボタン：予約する",
+      "ボタン：[予約する](https://example.invalid/a) です",
+      "ボタン：[予約する](https://example.invalid/a)\n次の行",
+      "前の行\nボタン：[予約する](https://example.invalid/a)",
+      "- ボタン：[予約する](https://example.invalid/a)",
+    ]) {
+      expect(getCampaignBlockReason(approvedCampaign({ body })), body).toBe("message_bad_button");
+    }
+    expect(getCampaignBlockReason(approvedCampaign({ body: "ボタン：[予約する](http://example.invalid/a)" }))).toBe(
+      "message_non_https_url",
+    );
+  });
+
+  it("「ボタン：」の無いリンクは今までどおり下線の文字（送っている常設の文面の見た目は変わらない）", () => {
+    for (const copy of [ONBOARDING_DAY2_COPY, ONBOARDING_DAY5_COPY, ONBOARDING_DAY9_COPY]) {
+      const r = renderMail(approvedCampaign({ body: copy.body }), opts);
+      expect(r.html, copy.label).not.toContain("background:#102720");
+      expect(r.html, copy.label).toContain("text-decoration:underline;");
+    }
+  });
+
+  it("Slack の DM では太字のリンクになる", () => {
+    const t = renderSlackDm({ subject: "s", body: "ボタン：[予約する](https://example.invalid/a)" }, { siteUrl: SITE });
+    expect(t).toContain("*<https://example.invalid/a|予約する>*");
+    expect(t).not.toContain("ボタン：");
   });
 });
