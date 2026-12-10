@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  visiblePendingEmail,
   emailChangeErrorMessage,
   emailChangeVerifyOutcome,
   parseEmailChangeStatus,
@@ -14,6 +15,10 @@ describe("validateNewEmail", () => {
   });
   it("今と同じアドレス（大文字・空白違い含む）を止める", () => {
     expect(validateNewEmail("a@example.com", " A@Example.com ")).toContain("同じ");
+  });
+  it("確認の入力が一致しなければ止める", () => {
+    expect(validateNewEmail("a@example.com", "b@example.com", "b@exampel.com")).toContain("一致しません");
+    expect(validateNewEmail("a@example.com", "b@example.com", " B@Example.com ")).toBeNull();
   });
   it("別の正しいアドレスは通す", () => {
     expect(validateNewEmail("a@example.com", "b@example.com")).toBeNull();
@@ -64,5 +69,20 @@ describe("parseEmailChangeStatus", () => {
     expect(parseEmailChangeStatus("error")).toBe("error");
     expect(parseEmailChangeStatus("<script>")).toBeNull();
     expect(parseEmailChangeStatus(undefined)).toBeNull();
+  });
+});
+
+describe("visiblePendingEmail", () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+  it("送ってから24時間以内なら出す", () => {
+    expect(visiblePendingEmail({ new_email: "n@example.com", email_change_sent_at: "2026-12-10T00:00:00Z" }, now)).toBe(
+      "n@example.com"
+    );
+  });
+  it("24時間を過ぎたら出さない（期限切れ）", () => {
+    expect(visiblePendingEmail({ new_email: "n@example.com", email_change_sent_at: "2026-12-09T11:00:00Z" }, now)).toBeNull();
+  });
+  it("確認待ちが無ければ null", () => {
+    expect(visiblePendingEmail({ new_email: null }, now)).toBeNull();
   });
 });

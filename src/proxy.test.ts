@@ -190,3 +190,18 @@ describe("proxy: anonymous visitors from an email link keep the mark through log
     expect(loc.searchParams.get("redirectTo")).toBe("/mypage");
   });
 });
+
+describe("proxy: メールアドレス変更の結果を、ログイン後の戻り先に残す（#388）", () => {
+  it("未ログインで /account?email_change=error → redirectTo に付け直し、/login には残さない", () => {
+    const res = proxy(request("/account?email_change=error"));
+    const location = new URL(res.headers.get("location")!);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("email_change")).toBeNull();
+    expect(location.searchParams.get("redirectTo")).toBe("/account?email_change=error");
+  });
+
+  it("ほかのページ・ほかの値は今まで通り", () => {
+    const res = proxy(request("/account"));
+    expect(new URL(res.headers.get("location")!).searchParams.get("redirectTo")).toBe("/account");
+  });
+});

@@ -199,9 +199,17 @@ export function proxy(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     // メールの印（?from=email_xxx）は戻り先に付け、ログイン後の着地で email_click を残す
+    // メールアドレス変更の結果（/account?email_change=…）は、ログイン後の戻り先に付け直す（#388）。
+    // /login 側の URL には残さない
+    const emailChange = request.nextUrl.searchParams.get("email_change");
+    url.searchParams.delete("email_change");
+    const back =
+      pathname === "/account" && emailChange
+        ? `${pathname}?email_change=${encodeURIComponent(emailChange)}`
+        : pathname;
     url.searchParams.set(
       "redirectTo",
-      withEmailFrom(pathname, request.nextUrl.searchParams.get("from"))
+      withEmailFrom(back, request.nextUrl.searchParams.get("from"))
     );
     return NextResponse.redirect(url);
   }

@@ -3,6 +3,7 @@ import { Metadata } from "next";
 import Link from "next/link";
 import { withEmailFrom } from "@/lib/top-redirect";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { UserRound, Bell } from "lucide-react";
 import { getCurrentUser, getSubscriptionStatus } from "@/lib/subscription";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,10 @@ import SubscriptionInfo from "@/components/account/SubscriptionInfo";
 import { PasswordChangeForm } from "@/components/account/PasswordChangeForm";
 import { LogoutButton } from "@/components/account/LogoutButton";
 import { EmailChangeForm } from "@/components/account/EmailChangeForm";
-import { parseEmailChangeStatus } from "@/lib/email-change";
+import { parseEmailChangeStatus, visiblePendingEmail } from "@/lib/email-change";
+import { hasPendingStripeEmailSync } from "@/lib/email-change-store";
+import { syncStripeCustomerEmail } from "@/lib/services/stripe-email-sync";
+import { createClient } from "@/lib/supabase/server";
 import { SlackLinkSettingsCard } from "@/components/account/SlackLinkSettingsCard";
 import { loadSlackLinkState } from "@/lib/slack-member-sync/slack-link-state";
 import {
@@ -33,14 +37,34 @@ export default async function AccountPage({
 
   if (!user) {
     // メールの印は戻り先に付けて、ログイン後に email_click を残す
-    redirect(`/login?reauth=1&redirectTo=${encodeURIComponent(withEmailFrom("/account", from))}`);
+    // メールアドレス変更の結果も戻り先に残す（#388）
+    const status = parseEmailChangeStatus(email_change);
+    const back = status ? `/account?email_change=${status}` : "/account";
+    redirect(`/login?reauth=1&redirectTo=${encodeURIComponent(withEmailFrom(back, from))}`);
   }
 
   // Slack の判定は off / dry_run なら設定の1回で終わる。課金状況の取得と並べて待つ
-  const [subscription, slackState] = await Promise.all([
+  const [subscription, slackState, stripeEmailPending] = await Promise.all([
     getSubscriptionStatus(),
     loadSlackLinkState(user.id),
+    hasPendingStripeEmailSync(user.id),
   ]);
+
+  // メールアドレスを変えたのに Stripe の顧客メールがまだ古い（前回の同期が失敗した）ときは、
+  // ページを返したあとでやり直す（#388）。合わせ残しの記録がある会員だけ。表示は待たせない
+  if (stripeEmailPending) {
+    const supabase = await createClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const accessToken = session?.access_token;
+    if (accessToken) {
+      after(async () => {
+        const result = await syncStripeCustomerEmail(accessToken);
+        if (!result.ok) console.error("[account] stripe email resync failed:", result.message);
+      });
+    }
+  }
 
   return (
     <SettingsPageLayout>
@@ -49,7 +73,7 @@ export default async function AccountPage({
       {/* 基本情報（メールアドレスの表示と変更 #388） */}
       <EmailChangeForm
         currentEmail={user.email ?? ""}
-        pendingEmail={user.new_email ?? null}
+        pendingEmail={visiblePendingEmail(user, new Date())}
         status={parseEmailChangeStatus(email_change)}
       />
 

@@ -31,10 +31,18 @@ export function normalizeEmail(value: string): string {
  * 今と同じアドレスは Supabase がエラーを返さず何も送らないため、ここで止める
  * （止めないと「メールを送りました」と出るのに何も届かない）。
  */
-export function validateNewEmail(currentEmail: string | null | undefined, input: string): string | null {
+export function validateNewEmail(
+  currentEmail: string | null | undefined,
+  input: string,
+  confirmInput?: string,
+): string | null {
   const next = normalizeEmail(input);
   if (!next) return "新しいメールアドレスを入力してください";
   if (!EMAIL_RE.test(next)) return "メールアドレスの形式が正しくありません";
+  // 打ち間違いで他人に確認メールが届かないよう、2回入力して一致を確かめる
+  if (confirmInput !== undefined && normalizeEmail(confirmInput) !== next) {
+    return "確認のために入力したメールアドレスが一致しません";
+  }
   if (currentEmail && normalizeEmail(currentEmail) === next) {
     return "今のメールアドレスと同じです。別のメールアドレスを入力してください";
   }
@@ -93,4 +101,21 @@ export function emailChangeVerifyOutcome(result: {
 export function parseEmailChangeStatus(value: string | string[] | undefined): EmailChangeStatus | null {
   const v = Array.isArray(value) ? value[0] : value;
   return v === "pending_other" || v === "done" || v === "error" ? v : null;
+}
+
+/**
+ * 確認待ちとして画面に出す新しいアドレス。送ってから24時間を過ぎたものは出さない
+ * （リンクの期限が切れて、もう変わらないため。もう一度「変更」から送り直せる）
+ */
+export const PENDING_EMAIL_VISIBLE_MS = 24 * 60 * 60 * 1000;
+
+export function visiblePendingEmail(
+  user: { new_email?: string | null; email_change_sent_at?: string | null },
+  now: Date,
+): string | null {
+  if (!user.new_email) return null;
+  if (!user.email_change_sent_at) return user.new_email;
+  const sent = new Date(user.email_change_sent_at).getTime();
+  if (Number.isNaN(sent)) return user.new_email;
+  return now.getTime() - sent < PENDING_EMAIL_VISIBLE_MS ? user.new_email : null;
 }

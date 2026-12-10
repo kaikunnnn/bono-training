@@ -67,8 +67,10 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
     if (isSubmitting) return;
     setError(null);
 
-    const input = String(new FormData(e.currentTarget).get("newEmail") ?? "");
-    const invalid = validateNewEmail(currentEmail, input);
+    const formData = new FormData(e.currentTarget);
+    const input = String(formData.get("newEmail") ?? "");
+    const confirmInput = String(formData.get("newEmailConfirm") ?? "");
+    const invalid = validateNewEmail(currentEmail, input, confirmInput);
     if (invalid) {
       setError(invalid);
       return;
@@ -138,7 +140,7 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
                 <span className="break-all">{waitingFor} への変更を確認待ちです</span>
               </p>
               <p>
-                新しいアドレスに確認メールを送りました。そのメールの「メールアドレスの変更を確認する」ボタンを押すと、変更が完了します。
+                新しいアドレスに確認メールを送りました。そのメールのボタンを押し、開いたページで「メールアドレスの変更を確定する」を押すと、変更が完了します。
                 変更が終わるまでは、今のアドレス（<span className="break-all">{currentEmail}</span>）のままです。
               </p>
               <p className="text-xs text-muted-foreground">
@@ -154,7 +156,7 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
           <DialogHeader>
             <DialogTitle className="font-noto-sans-jp">メールアドレスの変更</DialogTitle>
             <DialogDescription className="font-noto-sans-jp">
-              新しいメールアドレスを入力してください。新しいアドレスに届く確認メールのボタンを押すと、変更が完了します。
+              新しいメールアドレスを入力してください。新しいアドレスに確認メールが届きます。そのメールから変更を確定すると、完了します。打ち間違えると他の人に届いてしまうので、2回入力してください。
             </DialogDescription>
           </DialogHeader>
 
@@ -167,6 +169,19 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
                   name="newEmail"
                   type="email"
                   autoComplete="email"
+                  inputMode="email"
+                  placeholder="new@example.com"
+                  aria-invalid={error ? true : undefined}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="newEmailConfirm">新しいメールアドレス（確認のためもう一度）</Label>
+                <Input
+                  id="newEmailConfirm"
+                  name="newEmailConfirm"
+                  type="email"
+                  autoComplete="off"
                   inputMode="email"
                   placeholder="new@example.com"
                   aria-invalid={error ? true : undefined}
