@@ -11,6 +11,7 @@
  */
 
 import { derivePlanFromPrice, type StripePriceLike } from "./plan-utils.ts";
+import { isActivatingStatus, withCanceledAtCleared } from "./subscription-rows.ts";
 
 // ============================================================================
 // 薄い依存インターフェース
@@ -175,10 +176,14 @@ export async function linkExistingStripeSubscription(
   }
 
   // 3. user_subscriptions を upsert（is_active=true で復元）
+  //    契約が active / trialing の時だけ、前回の解約日時（canceled_at）を消す（rebono #381。webhook と同じ決まり）
+  const activation = isActivatingStatus(subscription.status)
+    ? withCanceledAtCleared({ is_active: true as const })
+    : { is_active: true as const };
   const { error: subError } = await deps.supabase.from("user_subscriptions").upsert(
     {
       user_id: userId,
-      is_active: true,
+      ...activation,
       plan_type: plan.planType,
       duration: plan.duration,
       plan_members: memberAccess,
