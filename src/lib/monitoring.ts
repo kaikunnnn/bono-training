@@ -7,8 +7,12 @@ export type AuthEventType =
   | "signup_request_failed"
   | "password_reset_failed"
   | "otp_verification_failed"
+  // メール変更の確認リンクの失敗（使用済み・期限切れが大半。会員の画面で案内するので Slack には送らない）
+  | "email_change_verification_failed"
   | "callback_failed"
-  | "password_update_failed";
+  | "password_update_failed"
+  // メール変更後に Stripe の顧客メールを合わせられなかった（#388）。オーナーが手で直す必要がある
+  | "stripe_email_sync_failed";
 
 interface AuthErrorEvent {
   type: AuthEventType;
@@ -21,6 +25,7 @@ interface AuthErrorEvent {
 const CRITICAL_TYPES: AuthEventType[] = [
   "otp_verification_failed",
   "callback_failed",
+  "stripe_email_sync_failed",
 ];
 
 export async function reportAuthError(event: AuthErrorEvent): Promise<void> {

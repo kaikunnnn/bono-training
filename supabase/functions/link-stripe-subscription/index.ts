@@ -16,6 +16,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
 import { createStripeClient } from "../_shared/stripe-helpers.ts";
 import {
+  checkCustomerHeldByAnotherUser,
+  isCustomerHeldByAnotherUser,
+  type OwnershipClientLike,
+} from "../_shared/customer-ownership.ts";
+import {
   findActiveStripeSubscriptions,
   type CustomerResolutionDeps,
   type StripeLike,
@@ -96,6 +101,14 @@ Deno.serve(async (req) => {
     const stripe = createStripeClient(ENVIRONMENT);
     const resolutionDeps: CustomerResolutionDeps = {
       stripe: stripe as unknown as StripeLike,
+      // この Stripe 顧客をほかの会員がすでに持っていれば、その契約は照会しない（#388）。
+      // 読み取りに失敗したら例外（照会ごと止める）
+      isCustomerHeldByAnotherUser: (customerId: string) =>
+        checkCustomerHeldByAnotherUser(supabaseClient as unknown as OwnershipClientLike, {
+          customerId,
+          environment: ENVIRONMENT,
+          userId: user.id,
+        }),
       supabase: supabaseClient as unknown as SupabaseLike,
       log: logDebug,
     };
@@ -132,6 +145,13 @@ Deno.serve(async (req) => {
     const linkResult = await linkExistingStripeSubscription(
       {
         supabase: supabaseClient as unknown as LinkSupabaseLike,
+        // この Stripe 顧客をほかの会員がすでに持っていれば結びつけない（#388）
+        isCustomerHeldByAnotherUser: (customerId: string) =>
+          isCustomerHeldByAnotherUser(supabaseClient as unknown as OwnershipClientLike, {
+            customerId,
+            environment: ENVIRONMENT,
+            userId: user.id,
+          }),
         log: logDebug,
         errorLog: (m, d) => console.error(m, d),
       },

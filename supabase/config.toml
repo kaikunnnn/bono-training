@@ -37,6 +37,17 @@ enable_confirmations = false
 subject = "BONOへようこそ — メールアドレスの確認"
 content_path = "./supabase/templates/confirmation.html"
 
+[auth.email.template.email_change]
+subject = "BONOのメールアドレス変更の確認"
+content_path = "./supabase/templates/email_change.html"
+
+# メールアドレスが変わったとき、古いアドレスへ知らせる（#388）。本番はダッシュボードの
+# Authentication → Emails → Security の「Email address changed」を有効にし、同じ文面を貼る
+[auth.email.notification.email_changed]
+enabled = true
+subject = "BONOのメールアドレスが変更されました"
+content_path = "./supabase/templates/email_changed_notification.html"
+
 [auth.email.template.recovery]
 subject = "BONOパスワードの再設定"
 content_path = "./supabase/templates/recovery.html"
@@ -77,6 +88,11 @@ verify_jwt = false
 
 [functions.create-customer-portal]
 verify_jwt = true
+
+# メールアドレス変更後に Stripe の顧客メールを合わせる（#388）。
+# 会員のトークンか、定期実行の secret キー（JWT ではない）で呼ぶため、ゲートウェイの JWT 検証は切り、関数の中で確かめる
+[functions.sync-customer-email]
+verify_jwt = false
 
 [functions.fetch-ogp]
 verify_jwt = true

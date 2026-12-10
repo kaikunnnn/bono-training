@@ -16,6 +16,11 @@ import {
   type FullStripeSubscriptionLike,
   type LinkSupabaseLike,
 } from "../_shared/subscription-link.ts";
+import {
+  checkCustomerHeldByAnotherUser,
+  isCustomerHeldByAnotherUser,
+  type OwnershipClientLike,
+} from "../_shared/customer-ownership.ts";
 import { normalizePricingSourceGroup } from "../_shared/pricing-source.ts";
 import { buildAttributionMetadata } from "../_shared/purchase-attribution.ts";
 
@@ -98,9 +103,19 @@ Deno.serve(async (req) => {
 
     // 顧客解決・二重登録ガードの依存注入コンテナ
     // （実SDKを薄いインターフェースに束ねる。ロジックは customer-resolution.ts に集約）
+    // この Stripe 顧客をほかの会員がすでに持っているか（#388）。名寄せ・自動リンクの両方で使う
+    // 読み取りに失敗したら例外（名寄せは使わない側、二重課金の確認は止める側に倒す）
+    const heldByAnotherUser = (customerId: string) =>
+      checkCustomerHeldByAnotherUser(supabaseClient as unknown as OwnershipClientLike, {
+        customerId,
+        environment: ENVIRONMENT,
+        userId: user.id,
+      });
+
     const resolutionDeps: CustomerResolutionDeps = {
       stripe: stripe as unknown as StripeLike,
       supabase: supabaseClient as unknown as SupabaseLike,
+      isCustomerHeldByAnotherUser: heldByAnotherUser,
       log: logDebug,
     };
 
@@ -198,6 +213,13 @@ Deno.serve(async (req) => {
       const linkResult = await linkExistingStripeSubscription(
         {
           supabase: supabaseClient as unknown as LinkSupabaseLike,
+          // 結びつける処理は、読み取りに失敗したら結びつけない（true）側に倒す
+          isCustomerHeldByAnotherUser: (customerId: string) =>
+            isCustomerHeldByAnotherUser(supabaseClient as unknown as OwnershipClientLike, {
+              customerId,
+              environment: ENVIRONMENT,
+              userId: user.id,
+            }),
           log: logDebug,
           errorLog: (m, d) => console.error(m, d),
         },

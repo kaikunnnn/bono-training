@@ -77,6 +77,14 @@ export interface SupabaseLike {
 export interface CustomerResolutionDeps {
   stripe: StripeLike;
   supabase: SupabaseLike;
+  /**
+   * この Stripe 顧客を、ほかの会員がすでに持っているか（#388）。true の顧客はメールが一致しても使わない。
+   * 実装は ../_shared/customer-ownership.ts の checkCustomerHeldByAnotherUser を使う。
+   * 読み取りに失敗したら例外を投げること（true/false で答えない）。
+   *   - 名寄せ（resolveStripeCustomerId）: 例外なら「使わない」に倒す（新しい顧客を作る）
+   *   - 二重課金の確認（findActiveStripeSubscriptions）: 例外なら確認ごと止める（購入へ進めない）
+   */
+  isCustomerHeldByAnotherUser: (customerId: string) => Promise<boolean>;
   /** 警告・情報ログ（テストでは差し替え可能。既定は no-op） */
   log?: (message: string, details?: unknown) => void;
 }
@@ -131,7 +139,23 @@ export async function resolveStripeCustomerId(
   //    同一メールで空の重複顧客が量産され、既存の課金リンクが壊れる。
   //    （customers.list は即時・確実。customers.search は反映ラグがあるため使わない）
   if (email) {
-    const { data: matches } = await deps.stripe.customers.list({ email, limit: 100 });
+    const { data: found } = await deps.stripe.customers.list({ email, limit: 100 });
+    // ほかの会員のものになっている顧客は使わない（#388: メール変更直後の古いアドレスでの登録対策）
+    const matches: StripeCustomerLike[] = [];
+    for (const c of found) {
+      let heldByOther = true;
+      try {
+        heldByOther = await deps.isCustomerHeldByAnotherUser(c.id);
+      } catch {
+        // 読み取りに失敗したら使わない（結びつけない側に倒す）
+        heldByOther = true;
+      }
+      if (heldByOther) {
+        log(`同一メールのStripe顧客 ${c.id} はほかの会員のものなので使いません`);
+        continue;
+      }
+      matches.push(c);
+    }
 
     if (matches.length > 0) {
       const chosen = await selectBestCustomer(deps, matches);
@@ -261,6 +285,19 @@ export async function findActiveStripeSubscriptions(
 
   const activeSubs: StripeSubscriptionLike[] = [];
   for (const customer of customers) {
+    // ほかの会員のものになっている顧客の契約は、この人の契約として扱わない（#388）
+    // 読み取りに失敗したら飛ばさずに止める。飛ばすと本人の有効な契約を見落とし、二重課金になりうる
+    let heldByOther: boolean;
+    try {
+      heldByOther = await deps.isCustomerHeldByAnotherUser(customer.id);
+    } catch (e) {
+      log(`Stripe顧客 ${customer.id} の持ち主を確認できなかったため、契約の確認を中止します`, e);
+      throw new Error("契約状況の確認に失敗しました。しばらく経ってからもう一度お試しください");
+    }
+    if (heldByOther) {
+      log(`同一メールのStripe顧客 ${customer.id} はほかの会員のものなので契約の照会から外します`);
+      continue;
+    }
     const subs = await fetchActiveSubsForCustomer(deps, customer.id);
     activeSubs.push(...subs);
   }

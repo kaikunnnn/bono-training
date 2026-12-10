@@ -22,6 +22,10 @@
       "schedule": "0 0 * * *"
     },
     {
+      "path": "/api/cron/email-change-sync",
+      "schedule": "30 0 * * *"
+    },
+    {
       "path": "/api/cron/member-mail?run=8",
       "schedule": "0 23 * * 0,1"
     },

@@ -45,6 +45,11 @@ export interface LinkSupabaseLike {
 
 export interface SubscriptionLinkDeps {
   supabase: LinkSupabaseLike;
+  /**
+   * この Stripe 顧客を、ほかの会員がすでに持っているか（#388）。true なら結びつけない。
+   * 実装は ./customer-ownership.ts の isCustomerHeldByAnotherUser を使う
+   */
+  isCustomerHeldByAnotherUser: (customerId: string) => Promise<boolean>;
   log?: (message: string, details?: unknown) => void;
   errorLog?: (message: string, details?: unknown) => void;
 }
@@ -72,7 +77,11 @@ export type LinkResult =
     }
   | {
       linked: false;
-      reason: "price_unresolved" | "customer_upsert_failed" | "subscription_upsert_failed";
+      reason:
+        | "price_unresolved"
+        | "customer_owned_by_other_user"
+        | "customer_upsert_failed"
+        | "subscription_upsert_failed";
     };
 
 /** standard / feedback はメンバーアクセス権あり（webhook determineMembershipAccess と同義） */
@@ -131,6 +140,20 @@ export async function linkExistingStripeSubscription(
   const cancelAt = subscription.cancel_at
     ? new Date(subscription.cancel_at * 1000).toISOString()
     : null;
+
+  // 2-0. この顧客がほかの会員のものなら結びつけない（#388）
+  //      メールアドレス変更直後に Stripe 側だけ古いアドレスが残っていると、古いアドレスで登録した別人が
+  //      ここに来る。stripe_customers を先に書いてしまうと、user_subscriptions が失敗しても行が残り、
+  //      その人がポータルで元の会員の顧客を開けてしまう
+  if (await deps.isCustomerHeldByAnotherUser(customerId)) {
+    errorLog("❌ [subscription-link] この Stripe 顧客はほかの会員のものです。リンクを中止します", {
+      userId,
+      environment,
+      subscriptionId: subscription.id,
+      customerId,
+    });
+    return { linked: false, reason: "customer_owned_by_other_user" };
+  }
 
   // 2. stripe_customers を upsert（webhookイベントの届き先を正す）
   const { error: customerError } = await deps.supabase.from("stripe_customers").upsert(

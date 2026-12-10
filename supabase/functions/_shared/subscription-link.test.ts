@@ -61,7 +61,7 @@ Deno.test("成功: 単一active → stripe_customers と user_subscriptions を 
   const { supabase, calls } = makeSupabaseMock();
 
   const result = await linkExistingStripeSubscription(
-    { supabase, errorLog: (m, d) => errorLogs.push([m, d]) },
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false), errorLog: (m, d) => errorLogs.push([m, d]) },
     {
       userId: "user_1",
       environment: "live",
@@ -103,7 +103,7 @@ Deno.test("成功: 単一active → stripe_customers と user_subscriptions を 
 Deno.test("成功: feedback plan は plan_members:true / duration は price由来", async () => {
   const { supabase, calls } = makeSupabaseMock();
   const result = await linkExistingStripeSubscription(
-    { supabase },
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false) },
     {
       userId: "user_2",
       environment: "live",
@@ -128,7 +128,7 @@ Deno.test("price解決不能: リンク中止・DBは一切書かず errorLog �
   const { supabase, calls } = makeSupabaseMock();
 
   const result = await linkExistingStripeSubscription(
-    { supabase, errorLog: (m, d) => errorLogs.push([m, d]) },
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false), errorLog: (m, d) => errorLogs.push([m, d]) },
     {
       userId: "user_3",
       environment: "live",
@@ -152,7 +152,7 @@ Deno.test("price解決不能: リンク中止・DBは一切書かず errorLog �
 Deno.test("customer upsert 失敗 → user_subscriptions は書かず customer_upsert_failed", async () => {
   const { supabase, calls } = makeSupabaseMock(new Set(["stripe_customers"]));
   const result = await linkExistingStripeSubscription(
-    { supabase },
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false) },
     {
       userId: "user_4",
       environment: "live",
@@ -173,7 +173,7 @@ Deno.test("customer upsert 失敗 → user_subscriptions は書かず customer_u
 Deno.test("subscription upsert 失敗（ねじれ等）→ subscription_upsert_failed（復元と誤報しない）", async () => {
   const { supabase, calls } = makeSupabaseMock(new Set(["user_subscriptions"]));
   const result = await linkExistingStripeSubscription(
-    { supabase },
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false) },
     {
       userId: "user_5",
       environment: "live",
@@ -189,4 +189,23 @@ Deno.test("subscription upsert 失敗（ねじれ等）→ subscription_upsert_f
   // 両テーブル試行（customer成功→sub失敗）
   assertEquals(calls.length, 2);
   assertEquals(calls[1].table, "user_subscriptions");
+});
+
+Deno.test("この Stripe 顧客がほかの会員のもの → 何も書かず customer_owned_by_other_user（#388）", async () => {
+  const { supabase, calls } = makeSupabaseMock();
+  const result = await linkExistingStripeSubscription(
+    { supabase, isCustomerHeldByAnotherUser: (id) => Promise.resolve(id === "cus_TEST") },
+    {
+      userId: "attacker",
+      environment: "live",
+      subscription: makeSubscription({
+        id: "price_std1",
+        unit_amount: 6800,
+        recurring: { interval: "month", interval_count: 1 },
+      }),
+    }
+  );
+  assertEquals(result.linked, false);
+  if (!result.linked) assertEquals(result.reason, "customer_owned_by_other_user");
+  assertEquals(calls.length, 0);
 });
