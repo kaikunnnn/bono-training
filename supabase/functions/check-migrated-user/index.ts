@@ -65,7 +65,13 @@ Deno.serve(async (req) => {
       );
     }
 
-    console.log(`RPC result:`, data);
+    // 返ってきた行をそのまま出さない（メールアドレスが入りうる。rebono #381）。使う2つの値だけ出す
+    const first = Array.isArray(data) ? data[0] : null;
+    console.log(`RPC result:`, {
+      rows: Array.isArray(data) ? data.length : 0,
+      user_exists: first?.user_exists ?? null,
+      is_migrated: first?.is_migrated ?? null,
+    });
 
     if (!data || data.length === 0) {
       return new Response(
