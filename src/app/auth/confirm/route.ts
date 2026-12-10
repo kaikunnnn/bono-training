@@ -1,11 +1,15 @@
 import { createClient } from "@/lib/supabase/server";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { reportAuthError } from "@/lib/monitoring";
 import { sanitizeRedirect } from "@/lib/safe-redirect";
 import {
   EMAIL_CHANGE_STATUS_PARAM,
+  EMAIL_CHANGE_TOKEN_COOKIE,
+  EMAIL_CHANGE_TOKEN_COOKIE_MAX_AGE,
+  EMAIL_CHANGE_TOKEN_COOKIE_PATH,
   emailChangeVerifyOutcome,
+  isPlausibleTokenHash,
 } from "@/lib/email-change";
 import { syncStripeCustomerEmail } from "@/lib/services/stripe-email-sync";
 
@@ -30,10 +34,19 @@ export async function GET(request: Request) {
   // メールアドレス変更（#388）は、開いただけでは確定しない。確認ページでボタンを押したとき（POST）に確定する。
   // メールのリンクを自動で開く仕組み（迷惑メール対策の事前チェック等）や、打ち間違いで届いた他人が
   // うっかり開いただけで変わらないようにするため
+  // 確認用の値は URL に残さず、短い期限の httpOnly cookie に移す（GA・履歴に送らないため）
   if (type === "email_change") {
-    const page = new URL("/auth/email-change", request.url);
-    page.searchParams.set("token_hash", tokenHash);
-    return NextResponse.redirect(page);
+    const res = NextResponse.redirect(new URL("/auth/email-change", request.url));
+    if (isPlausibleTokenHash(tokenHash)) {
+      res.cookies.set(EMAIL_CHANGE_TOKEN_COOKIE, tokenHash, {
+        httpOnly: true,
+        secure: new URL(request.url).protocol === "https:",
+        sameSite: "lax",
+        path: EMAIL_CHANGE_TOKEN_COOKIE_PATH,
+        maxAge: EMAIL_CHANGE_TOKEN_COOKIE_MAX_AGE,
+      });
+    }
+    return res;
   }
 
   const supabase = await createClient();
@@ -69,13 +82,16 @@ export async function GET(request: Request) {
  * メールアドレス変更の確定（#388）。/auth/email-change の確認ページのボタンから POST で呼ばれる。
  * 303 で /account に戻し、結果を ?email_change=done|pending_other|error で伝える。
  */
-export async function POST(request: Request) {
-  const form = await request.formData().catch(() => null);
-  const tokenHash = form?.get("token_hash");
-  const back = (status: string) =>
-    NextResponse.redirect(new URL(`/account?${EMAIL_CHANGE_STATUS_PARAM}=${status}`, request.url), 303);
+export async function POST(request: NextRequest) {
+  // 確認用の値は GET で入れた cookie から読む。1回使ったら（成否にかかわらず）消す
+  const tokenHash = request.cookies.get(EMAIL_CHANGE_TOKEN_COOKIE)?.value;
+  const back = (status: string) => {
+    const res = NextResponse.redirect(new URL(`/account?${EMAIL_CHANGE_STATUS_PARAM}=${status}`, request.url), 303);
+    res.cookies.set(EMAIL_CHANGE_TOKEN_COOKIE, "", { path: EMAIL_CHANGE_TOKEN_COOKIE_PATH, maxAge: 0 });
+    return res;
+  };
 
-  if (typeof tokenHash !== "string" || tokenHash.length === 0 || tokenHash.length > 200) {
+  if (!isPlausibleTokenHash(tokenHash)) {
     return back("error");
   }
 

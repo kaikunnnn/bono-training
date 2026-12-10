@@ -14,6 +14,7 @@ vi.mock("@/lib/monitoring", () => ({
   reportAuthError: (...a: unknown[]) => reportAuthError(...a),
 }));
 
+import { NextRequest } from "next/server";
 import { GET, POST } from "./route";
 
 const ORIGIN = "https://www.bo-no.design";
@@ -22,16 +23,16 @@ function get(query: string) {
   return GET(new Request(`${ORIGIN}/auth/confirm?${query}`));
 }
 
+/** 確認ページのボタン（POST）。確認用の値は GET で入れた cookie で届く */
 function post(tokenHash: string | null) {
-  const body = new URLSearchParams();
-  if (tokenHash !== null) body.set("token_hash", tokenHash);
-  return POST(
-    new Request(`${ORIGIN}/auth/confirm`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body,
-    })
-  );
+  const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded" };
+  if (tokenHash !== null) headers.cookie = `bono_email_change_token=${tokenHash}`;
+  return POST(new NextRequest(`${ORIGIN}/auth/confirm`, { method: "POST", headers, body: "" }));
+}
+
+function cookieCleared(res: Response) {
+  const sc = res.headers.get("set-cookie") ?? "";
+  return sc.includes("bono_email_change_token=;") && /Max-Age=0/i.test(sc);
 }
 
 describe("/auth/confirm メールアドレス変更（#388）", () => {
@@ -41,10 +42,18 @@ describe("/auth/confirm メールアドレス変更（#388）", () => {
     reportAuthError.mockReset();
   });
 
-  it("GET（メールのリンクを開いた）だけでは確定せず、確認ページへ送る", async () => {
+  it("GET（メールのリンクを開いた）だけでは確定せず、確認ページへ送る。確認用の値は URL から外して httpOnly cookie に移す", async () => {
     const res = await get("token_hash=pkce_abc&type=email_change");
     expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toBe(`${ORIGIN}/auth/email-change?token_hash=pkce_abc`);
+    // URL に値を残さない（GA・履歴に送られないように）
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/auth/email-change`);
+    const sc = res.headers.get("set-cookie") ?? "";
+    expect(sc).toContain("bono_email_change_token=pkce_abc");
+    expect(sc).toMatch(/HttpOnly/i);
+    expect(sc).toMatch(/Secure/i);
+    expect(sc).toMatch(/SameSite=lax/i);
+    expect(sc).toMatch(/Path=\/auth/);
+    expect(sc).toMatch(/Max-Age=1800/);
     expect(verifyOtp).not.toHaveBeenCalled();
   });
 
@@ -60,6 +69,8 @@ describe("/auth/confirm メールアドレス変更（#388）", () => {
     expect(verifyOtp).toHaveBeenCalledWith({ token_hash: "pkce_abc", type: "email_change" });
     expect(syncStripeCustomerEmail).toHaveBeenCalledWith("tok");
     expect(reportAuthError).not.toHaveBeenCalled();
+    // 使った値は消す
+    expect(cookieCleared(res)).toBe(true);
   });
 
   it("両方で確認する設定の1通目（セッションなし）→ Stripe は触らず pending_other", async () => {
@@ -90,9 +101,10 @@ describe("/auth/confirm メールアドレス変更（#388）", () => {
     expect(reportAuthError).toHaveBeenCalledWith(
       expect.objectContaining({ type: "email_change_verification_failed" })
     );
+    expect(cookieCleared(res)).toBe(true);
   });
 
-  it("token_hash が無い POST → error（検証しない）", async () => {
+  it("確認用の cookie が無い POST（期限切れ・別のブラウザ）→ error（検証しない）", async () => {
     const res = await post(null);
     expect(res.headers.get("location")).toBe(`${ORIGIN}/account?email_change=error`);
     expect(verifyOtp).not.toHaveBeenCalled();

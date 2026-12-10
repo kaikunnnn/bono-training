@@ -3,25 +3,22 @@
 // ボタンを押すと /auth/confirm に POST し、そこで確定する
 // （メールのリンクを自動で開く仕組みや、打ち間違いで届いた他人が開いただけで変わらないように）。
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { EMAIL_CHANGE_TOKEN_COOKIE, isPlausibleTokenHash } from "@/lib/email-change";
 
 export const metadata: Metadata = {
   title: "メールアドレスの変更の確定",
   robots: { index: false, follow: false },
-  // URL に確認用の値が入っているので、外のサイトへ送らない
   referrer: "no-referrer",
 };
 
-export default async function EmailChangeConfirmPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ token_hash?: string | string[] }>;
-}) {
-  const { token_hash } = await searchParams;
-  const tokenHash = Array.isArray(token_hash) ? token_hash[0] : token_hash;
-  const valid = typeof tokenHash === "string" && tokenHash.length > 0 && tokenHash.length <= 200;
+// 確認用の値は URL ではなく httpOnly cookie で届く（/auth/confirm の GET が入れる）。
+// ページの HTML にも値は書かない。ボタンの POST で cookie ごと送られる
+export default async function EmailChangeConfirmPage() {
+  const valid = isPlausibleTokenHash((await cookies()).get(EMAIL_CHANGE_TOKEN_COOKIE)?.value);
 
   return (
     <div className="min-h-[70vh] flex items-center justify-center px-4">
@@ -42,7 +39,6 @@ export default async function EmailChangeConfirmPage({
                 下のボタンを押すと、BONOのアカウントのメールアドレスが、この確認メールを受け取ったアドレスに変わります。
               </p>
               <form method="post" action="/auth/confirm">
-                <input type="hidden" name="token_hash" value={tokenHash} />
                 <Button type="submit" className="w-full">
                   メールアドレスの変更を確定する
                 </Button>

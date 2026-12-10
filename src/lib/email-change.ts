@@ -20,6 +20,20 @@ export type EmailChangeStatus = "pending_other" | "done" | "error";
 
 export const EMAIL_CHANGE_STATUS_PARAM = "email_change";
 
+/**
+ * 確認ページまで確認用の値（token_hash）を運ぶ cookie（#388）。
+ * URL に残すとアクセス解析（GA）や履歴に送られ、使われるまで本人としてログインできる値が漏れるため、
+ * /auth/confirm の GET で cookie に移して URL から外す。確定（POST）か期限切れで消える
+ */
+export const EMAIL_CHANGE_TOKEN_COOKIE = "bono_email_change_token";
+export const EMAIL_CHANGE_TOKEN_COOKIE_PATH = "/auth";
+export const EMAIL_CHANGE_TOKEN_COOKIE_MAX_AGE = 30 * 60;
+
+/** token_hash として受け付ける形か（空・長すぎるものは捨てる） */
+export function isPlausibleTokenHash(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 200;
+}
+
 /** 入力の形の確認（細かい判定は Supabase に任せる。明らかな打ち間違いだけ止める） */
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

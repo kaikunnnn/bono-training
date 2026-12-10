@@ -10,7 +10,10 @@
  *   そこで「この顧客IDを、ほかの会員がすでに持っているなら結びつけない」をここで判定する。
  *
  * - 外部 import を持たない（deno test をオフラインで回せるように）
- * - 読み取りに失敗したときは「別の会員のもの」とみなす（結びつけない側に倒す）
+ * - isCustomerHeldByAnotherUser: 読み取りに失敗したら「別の会員のもの」とみなす（結びつけない側に倒す）
+ * - checkCustomerHeldByAnotherUser: 読み取りに失敗したら例外を投げる。
+ *   二重課金の確認（findActiveStripeSubscriptions）で使う。「別の会員のもの」とみなして飛ばすと、
+ *   本人の有効な契約を見落として購入へ進めてしまうため、確認そのものを止める
  */
 
 interface QueryResult {
@@ -28,16 +31,24 @@ export interface OwnershipClientLike {
 
 const TABLES = ["stripe_customers", "user_subscriptions"] as const;
 
+export class CustomerOwnershipReadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CustomerOwnershipReadError";
+  }
+}
+
 /**
  * customerId を userId 以外の会員が持っていれば true。
- * 読み取りに失敗したときも true（結びつけない）。
+ * 読み取りに失敗したときは CustomerOwnershipReadError を投げる。
  */
-export async function isCustomerHeldByAnotherUser(
+export async function checkCustomerHeldByAnotherUser(
   client: OwnershipClientLike,
   params: { customerId: string; environment: string; userId: string },
 ): Promise<boolean> {
+  let results: QueryResult[];
   try {
-    const results = await Promise.all(
+    results = await Promise.all(
       TABLES.map((table) =>
         client
           .from(table)
@@ -46,11 +57,25 @@ export async function isCustomerHeldByAnotherUser(
           .eq("environment", params.environment)
       ),
     );
-    for (const r of results) {
-      if (r.error) return true;
-      if ((r.data ?? []).some((row) => row.user_id && row.user_id !== params.userId)) return true;
-    }
-    return false;
+  } catch (e) {
+    throw new CustomerOwnershipReadError(e instanceof Error ? e.message : String(e));
+  }
+  for (const r of results) {
+    if (r.error) throw new CustomerOwnershipReadError("stripe customer ownership read failed");
+  }
+  return results.some((r) => (r.data ?? []).some((row) => row.user_id && row.user_id !== params.userId));
+}
+
+/**
+ * customerId を userId 以外の会員が持っていれば true。
+ * 読み取りに失敗したときも true（結びつけない）。結びつける処理（名寄せ・リンク）用
+ */
+export async function isCustomerHeldByAnotherUser(
+  client: OwnershipClientLike,
+  params: { customerId: string; environment: string; userId: string },
+): Promise<boolean> {
+  try {
+    return await checkCustomerHeldByAnotherUser(client, params);
   } catch {
     return true;
   }

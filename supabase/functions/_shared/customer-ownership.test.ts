@@ -2,8 +2,13 @@
  * isCustomerHeldByAnotherUser（#388）のユニットテスト
  * 実行: deno test supabase/functions/_shared/customer-ownership.test.ts
  */
-import { assertEquals } from "https://deno.land/std@0.190.0/testing/asserts.ts";
-import { isCustomerHeldByAnotherUser, type OwnershipClientLike } from "./customer-ownership.ts";
+import { assertEquals, assertRejects } from "https://deno.land/std@0.190.0/testing/asserts.ts";
+import {
+  checkCustomerHeldByAnotherUser,
+  CustomerOwnershipReadError,
+  isCustomerHeldByAnotherUser,
+  type OwnershipClientLike,
+} from "./customer-ownership.ts";
 
 type Rows = Record<string, Array<{ user_id: string | null; stripe_customer_id: string; environment: string }>>;
 
@@ -58,4 +63,15 @@ Deno.test("別の環境の行は数えない", async () => {
 
 Deno.test("読み取りに失敗 → true（結びつけない側）", async () => {
   assertEquals(await isCustomerHeldByAnotherUser(makeClient({}, ["user_subscriptions"]), P), true);
+});
+
+Deno.test("check: 読み取りに失敗 → 例外（二重課金の確認を止めるため）", async () => {
+  const c = makeClient({}, ["user_subscriptions"]);
+  await assertRejects(() => checkCustomerHeldByAnotherUser(c, P), CustomerOwnershipReadError);
+});
+
+Deno.test("check: 読み取りできれば isCustomerHeldByAnotherUser と同じ答え", async () => {
+  const c = makeClient({ stripe_customers: [{ user_id: "member", stripe_customer_id: "cus_M", environment: "live" }] });
+  assertEquals(await checkCustomerHeldByAnotherUser(c, P), true);
+  assertEquals(await checkCustomerHeldByAnotherUser(makeClient({}), P), false);
 });
