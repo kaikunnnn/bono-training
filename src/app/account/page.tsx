@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/button";
 import SubscriptionInfo from "@/components/account/SubscriptionInfo";
 import { PasswordChangeForm } from "@/components/account/PasswordChangeForm";
 import { LogoutButton } from "@/components/account/LogoutButton";
+import { EmailChangeForm } from "@/components/account/EmailChangeForm";
+import { parseEmailChangeStatus } from "@/lib/email-change";
 import { SlackLinkSettingsCard } from "@/components/account/SlackLinkSettingsCard";
 import { loadSlackLinkState } from "@/lib/slack-member-sync/slack-link-state";
 import {
   SettingsPageLayout,
   SettingsPageTitle,
   SettingsCard,
-  SettingsField,
 } from "@/components/common/SettingsPageLayout";
 
 export const metadata: Metadata = {
@@ -26,9 +27,9 @@ export const metadata: Metadata = {
 export default async function AccountPage({
   searchParams,
 }: {
-  searchParams: Promise<{ from?: string | string[] }>;
+  searchParams: Promise<{ from?: string | string[]; email_change?: string | string[] }>;
 }) {
-  const [user, { from }] = await Promise.all([getCurrentUser(), searchParams]);
+  const [user, { from, email_change }] = await Promise.all([getCurrentUser(), searchParams]);
 
   if (!user) {
     // メールの印は戻り先に付けて、ログイン後に email_click を残す
@@ -45,14 +46,12 @@ export default async function AccountPage({
     <SettingsPageLayout>
       <SettingsPageTitle>アカウント情報</SettingsPageTitle>
 
-      {/* 基本情報 */}
-      <SettingsCard title="基本情報">
-        <div className="space-y-3">
-          <SettingsField label="メールアドレス:">
-            {user.email}
-          </SettingsField>
-        </div>
-      </SettingsCard>
+      {/* 基本情報（メールアドレスの表示と変更 #388） */}
+      <EmailChangeForm
+        currentEmail={user.email ?? ""}
+        pendingEmail={user.new_email ?? null}
+        status={parseEmailChangeStatus(email_change)}
+      />
 
       {/* プロフィール編集への導線（マイページと同じ /profile へ） */}
       <SettingsCard title="プロフィール">
