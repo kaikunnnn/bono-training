@@ -64,6 +64,9 @@ describe("/auth/confirm type=email_change（#388）", () => {
     const res = await call("email_change");
     expect(res.headers.get("location")).toBe("https://www.bo-no.design/account?email_change=error");
     expect(syncStripeCustomerEmail).not.toHaveBeenCalled();
+    expect(reportAuthError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "email_change_verification_failed" })
+    );
   });
 
   it("ほかの type は今まで通り（recovery）", async () => {

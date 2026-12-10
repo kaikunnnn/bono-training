@@ -39,11 +39,11 @@ const STATUS_MESSAGE: Record<EmailChangeStatus, { tone: "success" | "info" | "er
   },
   pending_other: {
     tone: "info",
-    text: "確認を受け付けました。もう一方のアドレスに届いたメールにもボタンがあれば、それも押すと変更が完了します。",
+    text: "確認を受け付けました。もう一方のアドレスに届いたメールのボタンも押すと、変更が完了します。",
   },
   error: {
     tone: "error",
-    text: "確認のリンクが無効か、有効期限が切れています。お手数ですが、もう一度メールアドレスの変更をやり直してください。",
+    text: "このリンクは使えませんでした（使用済み、または有効期限切れ）。上のメールアドレスが変わっていなければ、お手数ですが「変更」からもう一度やり直してください。",
   },
 };
 
@@ -139,7 +139,7 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
               </p>
               <p>
                 新しいアドレスに確認メールを送りました。そのメールの「メールアドレスの変更を確認する」ボタンを押すと、変更が完了します。
-                今のアドレス（<span className="break-all">{currentEmail}</span>）にも、手続きのお知らせが届きます。
+                変更が終わるまでは、今のアドレス（<span className="break-all">{currentEmail}</span>）のままです。
               </p>
               <p className="text-xs text-muted-foreground">
                 届かないときは、迷惑メールフォルダもご確認ください。それでも届かないときは、もう一度「変更」から送り直せます。
@@ -154,7 +154,7 @@ export function EmailChangeForm({ currentEmail, pendingEmail, status }: EmailCha
           <DialogHeader>
             <DialogTitle className="font-noto-sans-jp">メールアドレスの変更</DialogTitle>
             <DialogDescription className="font-noto-sans-jp">
-              新しいメールアドレスを入力してください。新しいアドレスに届く確認メールのボタンを押すと、変更が完了します。今のアドレスにも、手続きのお知らせが届きます。
+              新しいメールアドレスを入力してください。新しいアドレスに届く確認メールのボタンを押すと、変更が完了します。
             </DialogDescription>
           </DialogHeader>
 

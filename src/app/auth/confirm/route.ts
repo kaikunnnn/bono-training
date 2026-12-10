@@ -36,7 +36,7 @@ export async function GET(request: Request) {
 
   if (error) {
     await reportAuthError({
-      type: "otp_verification_failed",
+      type: type === "email_change" ? "email_change_verification_failed" : "otp_verification_failed",
       message: error.message,
       path: "/auth/confirm",
     });
