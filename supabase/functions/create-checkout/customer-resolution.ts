@@ -77,6 +77,11 @@ export interface SupabaseLike {
 export interface CustomerResolutionDeps {
   stripe: StripeLike;
   supabase: SupabaseLike;
+  /**
+   * この Stripe 顧客を、ほかの会員がすでに持っているか（#388）。true の顧客はメールが一致しても使わない。
+   * 実装は ../_shared/customer-ownership.ts の isCustomerHeldByAnotherUser を使う
+   */
+  isCustomerHeldByAnotherUser: (customerId: string) => Promise<boolean>;
   /** 警告・情報ログ（テストでは差し替え可能。既定は no-op） */
   log?: (message: string, details?: unknown) => void;
 }
@@ -131,7 +136,16 @@ export async function resolveStripeCustomerId(
   //    同一メールで空の重複顧客が量産され、既存の課金リンクが壊れる。
   //    （customers.list は即時・確実。customers.search は反映ラグがあるため使わない）
   if (email) {
-    const { data: matches } = await deps.stripe.customers.list({ email, limit: 100 });
+    const { data: found } = await deps.stripe.customers.list({ email, limit: 100 });
+    // ほかの会員のものになっている顧客は使わない（#388: メール変更直後の古いアドレスでの登録対策）
+    const matches: StripeCustomerLike[] = [];
+    for (const c of found) {
+      if (await deps.isCustomerHeldByAnotherUser(c.id)) {
+        log(`同一メールのStripe顧客 ${c.id} はほかの会員のものなので使いません`);
+        continue;
+      }
+      matches.push(c);
+    }
 
     if (matches.length > 0) {
       const chosen = await selectBestCustomer(deps, matches);
@@ -261,6 +275,11 @@ export async function findActiveStripeSubscriptions(
 
   const activeSubs: StripeSubscriptionLike[] = [];
   for (const customer of customers) {
+    // ほかの会員のものになっている顧客の契約は、この人の契約として扱わない（#388）
+    if (await deps.isCustomerHeldByAnotherUser(customer.id)) {
+      log(`同一メールのStripe顧客 ${customer.id} はほかの会員のものなので契約の照会から外します`);
+      continue;
+    }
     const subs = await fetchActiveSubsForCustomer(deps, customer.id);
     activeSubs.push(...subs);
   }

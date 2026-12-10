@@ -100,8 +100,17 @@ function makeSupabaseMock(config: SupabaseMockConfig) {
   return { supabase, upsertCalls };
 }
 
-function makeDeps(stripe: StripeLike, supabase: SupabaseLike): CustomerResolutionDeps {
-  return { stripe, supabase, log: () => {} };
+function makeDeps(
+  stripe: StripeLike,
+  supabase: SupabaseLike,
+  heldByOthers: string[] = [],
+): CustomerResolutionDeps {
+  return {
+    stripe,
+    supabase,
+    isCustomerHeldByAnotherUser: (id: string) => Promise.resolve(heldByOthers.includes(id)),
+    log: () => {},
+  };
 }
 
 // ============================================================================
@@ -289,4 +298,41 @@ Deno.test("findActive: 複数顧客の active/trialing のみを収集（cancele
 
   const ids = subs.map((s) => s.id).sort();
   assertEquals(ids, ["sub_active", "sub_trialing"]);
+});
+
+// ============================================================================
+// #388: ほかの会員のものになっている顧客は、メールが一致しても使わない
+// ============================================================================
+
+Deno.test("resolve: メール一致の顧客がほかの会員のもの → 再利用せず新規作成（#388）", async () => {
+  const { stripe, createCalls } = makeStripeMock({
+    listCustomers: [{ id: "cus_MEMBER", email: "old@example.com", created: 100 }],
+    createReturns: { id: "cus_NEW" },
+  });
+  const { supabase, upsertCalls } = makeSupabaseMock({ dbCustomer: null });
+
+  const id = await resolveStripeCustomerId(makeDeps(stripe, supabase, ["cus_MEMBER"]), {
+    email: "old@example.com",
+    userId: "attacker",
+    environment: "live",
+  });
+
+  assertEquals(id, "cus_NEW");
+  assertEquals(createCalls.length, 1);
+  assertEquals(upsertCalls.length, 1);
+  assertEquals(upsertCalls[0].values.stripe_customer_id, "cus_NEW");
+});
+
+Deno.test("findActive: ほかの会員の顧客の契約は数えない（#388）", async () => {
+  const { stripe } = makeStripeMock({
+    listCustomers: [{ id: "cus_MEMBER", email: "old@example.com", created: 100 }],
+    subsByCustomer: {
+      cus_MEMBER: [{ id: "sub_MEMBER", status: "active", customer: "cus_MEMBER" }],
+    },
+  });
+  const { supabase } = makeSupabaseMock({ dbCustomer: null });
+  const subs = await findActiveStripeSubscriptions(makeDeps(stripe, supabase, ["cus_MEMBER"]), {
+    email: "old@example.com",
+  });
+  assertEquals(subs.length, 0);
 });
