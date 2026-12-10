@@ -35,7 +35,10 @@ export function renderEmailChangeDm(changed: EmailChangeReportRow[], unsynced: E
     parts.push(
       `:warning: *Stripe の顧客メールを合わせられていない会員*（${unsynced.length}件。毎日やり直しています）\n` +
         unsynced
-          .map((r) => `・${day(r.changed_at)} ${r.new_email ?? "?"}（user_id ${r.user_id}、${r.attempts}回失敗）`)
+          .map(
+            (r) =>
+              `・${day(r.changed_at)} ${r.new_email ?? "?"}（user_id ${r.user_id}${r.attempts > 0 ? `、${r.attempts}回失敗` : "、同期の仕組みに届いていません"}）`,
+          )
           .join("\n") +
         "\nStripe ダッシュボードでこの会員の顧客メールを新しいアドレスに直してください。",
     );
