@@ -66,7 +66,15 @@ export default async function MaterialPage({ params, searchParams }: Props) {
     ...d,
     result: checkMaterialAccess(d, status),
   }));
-  const hasLockedDownload = downloads.some((d) => d.result !== "ok");
+  const bundle = material.bundle
+    ? {
+        ...material.bundle,
+        result: checkMaterialAccess(material.bundle, status),
+      }
+    : undefined;
+  const hasLockedDownload =
+    downloads.some((d) => d.result !== "ok") ||
+    (bundle ? bundle.result !== "ok" : false);
 
   return (
     <div className="mx-auto max-w-[1200px] px-4 pb-16 pt-6 md:px-6">
@@ -230,6 +238,51 @@ export default async function MaterialPage({ params, searchParams }: Props) {
           <p className="mt-1 text-sm text-muted-foreground">
             レッスンで手元に置いて使うファイルです。HTMLはブラウザで開くと、そのまま画面を触れます。
           </p>
+          {bundle && (
+            <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border bg-muted px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[15px] font-bold text-foreground">
+                    {bundle.label}
+                  </h3>
+                  <Badge
+                    variant={bundle.access === "paid" ? "dark" : "secondary"}
+                  >
+                    {ACCESS_LABEL[bundle.access]}
+                  </Badge>
+                </div>
+                <p className="text-sm text-muted-foreground">{bundle.note}</p>
+                <p className="break-all text-xs text-muted-foreground">
+                  {bundle.fileName} → {bundle.folder}/（
+                  {bundle.files
+                    .filter((f) => !f.path.includes("/"))
+                    .map((f) => f.path)
+                    .join("、")}
+                  {bundle.files.some((f) => f.path.includes("/")) &&
+                    `、research/（リサーチ${bundle.files.filter((f) => f.path.includes("/")).length}本）`}
+                  ）
+                </p>
+              </div>
+              {bundle.result === "ok" ? (
+                <Button asChild size="sm" className="shrink-0">
+                  <a
+                    href={`/materials/${material.slug}/download/${bundle.fileName}`}
+                    download={bundle.fileName}
+                  >
+                    <Download aria-hidden="true" />
+                    まとめてダウンロード
+                  </a>
+                </Button>
+              ) : (
+                <p className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                  {bundle.result === "need-login"
+                    ? "ログインが必要です"
+                    : "メンバー限定"}
+                </p>
+              )}
+            </div>
+          )}
           <ul className="mt-4 flex flex-col divide-y divide-border rounded-xl border border-border">
             {downloads.map((d) => (
               <li
