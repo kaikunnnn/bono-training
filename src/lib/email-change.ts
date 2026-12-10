@@ -3,12 +3,13 @@
  *
  * 流れ
  *   1. /account で新しいアドレスを入れる → supabase.auth.updateUser({ email })
- *   2. Secure email change が有効なので、今のアドレスと新しいアドレスの両方にメールが届く
- *   3. 本番は Confirm email が無効（mailer_autoconfirm: true）。この設定だと Supabase Auth は
+ *   2. 本番は Confirm email が無効（mailer_autoconfirm: true）。この設定だと Supabase Auth は
  *      「両方で確認」を行わず、どちらか1通のリンクで変更が終わる（supabase/auth verify.go emailChangeVerify）。
- *      今のアドレスのリンクだけで終わると、新しいアドレスの持ち主かを確かめないまま変わってしまうので、
- *      テンプレート（supabase/templates/email_change.html）で、ボタンは新しいアドレス宛てのメールにだけ置く
- *   4. 新しいアドレスのリンク → /auth/confirm で verifyOtp → セッションが返り、メールが変わる → Stripe の顧客メールも合わせる
+ *      そのため Secure email change はオフにし、新しいアドレスにだけ確認メールを送る。
+ *      オンのまま残っていても、テンプレート（supabase/templates/email_change.html）でボタンは新しいアドレス宛てにだけ置く
+ *   3. メールのリンク → /auth/confirm（GET）→ /auth/email-change の確認ページ → ボタンで POST /auth/confirm
+ *      → verifyOtp → セッションが返り、メールが変わる → Stripe の顧客メールも合わせる
+ *   4. 古いアドレスには Supabase の「Email address changed」お知らせが届く（email_changed_notification.html）
  *   ※ 将来 Confirm email を有効にすると「両方で確認」が効きはじめ、今のアドレス側にボタンが無いため終わらなくなる。
  *     そのときは Secure email change を無効にするか、テンプレートを見直す（#385・#388 の issue に記載）
  * 出典: https://supabase.com/docs/guides/auth/auth-email-templates
