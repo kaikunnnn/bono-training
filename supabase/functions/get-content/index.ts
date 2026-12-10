@@ -28,7 +28,13 @@ Deno.serve(async (req) => {
     logDebug('リクエスト受信:', {
       method: req.method,
       url: req.url,
-      headers: Object.fromEntries(req.headers.entries())
+      // ログイン情報（JWT の中にメールアドレスが入っている）や鍵は値を出さない（rebono #381）
+      headers: Object.fromEntries(
+        [...req.headers.entries()].map(([k, v]) => [
+          k,
+          /^(authorization|apikey|cookie)$/i.test(k) ? '(省略)' : v,
+        ])
+      )
     });
 
     let contentId: string | null = null;
@@ -139,7 +145,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    logDebug('認証済みユーザーアクセス:', { userId: user.id, email: user.email });
+    logDebug('認証済みユーザーアクセス:', { userId: user.id });
     
     // ユーザーのプラン情報を取得
     const userPlan = await getUserPlanInfo(supabaseAdmin, user.id);

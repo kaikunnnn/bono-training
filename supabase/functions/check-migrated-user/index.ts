@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
+import { maskEmail } from "../_shared/log-redact.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -47,7 +48,7 @@ Deno.serve(async (req) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const normalizedEmail = email.toLowerCase().trim();
-    console.log(`Checking migrated user for email: ${normalizedEmail}`);
+    console.log(`Checking migrated user for email: ${maskEmail(normalizedEmail)}`);
 
     // Use direct SQL query via RPC to check auth.users
     // This is more efficient than paginating through all users

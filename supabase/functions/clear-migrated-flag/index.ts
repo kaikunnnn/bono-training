@@ -69,12 +69,12 @@ Deno.serve(async (req) => {
       );
     }
 
-    console.log(`Clearing migrated_from flag for user: ${user.email} (${user.id})`);
+    console.log(`Clearing migrated_from flag for user: ${user.id}`);
 
     // Check if user has migrated_from in metadata
     const currentMetadata = user.user_metadata || {};
     if (!currentMetadata.migrated_from) {
-      console.log(`User ${user.email} does not have migrated_from flag, skipping`);
+      console.log(`User ${user.id} does not have migrated_from flag, skipping`);
       return new Response(
         JSON.stringify({ success: true, message: "No migration flag to clear" }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -97,7 +97,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    console.log(`Successfully cleared migrated_from flag for user: ${user.email}`);
+    console.log(`Successfully cleared migrated_from flag for user: ${user.id}`);
 
     return new Response(
       JSON.stringify({ success: true, message: "Migration flag cleared successfully" }),

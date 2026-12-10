@@ -1,4 +1,5 @@
 import "server-only";
+import { maskEmail, maskEmailsInText } from "@/lib/log-redact";
 
 export type AuthEventType =
   | "login_failed"
@@ -29,13 +30,18 @@ const CRITICAL_TYPES: AuthEventType[] = [
 ];
 
 export async function reportAuthError(event: AuthErrorEvent): Promise<void> {
+  // ログ・Slack にメールアドレスをそのまま残さない（rebono #381）。
+  // 誰の失敗かの目星は伏せ字（例: t***@gmail.com）と時刻でつける。
+  const maskedEmail = event.email ? maskEmail(event.email) : null;
+  const maskedMessage = maskEmailsInText(event.message);
+
   console.error(
     JSON.stringify({
       level: "error",
       category: "auth",
       type: event.type,
-      email: event.email ?? "unknown",
-      message: event.message,
+      email: maskedEmail ?? "unknown",
+      message: maskedMessage,
       path: event.path,
       timestamp: new Date().toISOString(),
     })
@@ -53,8 +59,8 @@ export async function reportAuthError(event: AuthErrorEvent): Promise<void> {
       body: JSON.stringify({
         text:
           `🚨 *認証エラー検知* \`${event.type}\`\n` +
-          `メール: ${event.email ?? "不明"}\n` +
-          `エラー: ${event.message}\n` +
+          `メール: ${maskedEmail ?? "不明"}\n` +
+          `エラー: ${maskedMessage}\n` +
           `パス: \`${event.path}\``,
       }),
     });

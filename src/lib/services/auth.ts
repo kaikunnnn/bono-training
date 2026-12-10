@@ -96,9 +96,6 @@ export const signInService = async (
   try {
     const supabase = createClient();
 
-    // デバッグ情報
-    console.log(`ログイン試行: ${email}`);
-
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
       password,
