@@ -38,6 +38,22 @@ export interface MaterialDownload {
   contentType: string;
 }
 
+/**
+ * 作業フォルダ（ZIP）。レッスンでそのまま AI のワークスペースとして開けるよう、配布ファイルを1つのフォルダにまとめる。
+ * files の fileName は downloads のどれかを指す（中身の正は downloads 側）。access は中身のうち一番厳しいものに合わせる。
+ */
+export interface MaterialBundle {
+  /** 保存されるファイル名（.zip）。URL /materials/{slug}/download/{fileName} にも使う */
+  fileName: string;
+  /** 解凍したときのフォルダ名 */
+  folder: string;
+  label: string;
+  note: string;
+  access: MaterialAccess;
+  /** フォルダの中に入れるもの。path はフォルダからの相対パス */
+  files: { fileName: string; path: string }[];
+}
+
 export interface Material {
   slug: string;
   title: string;
@@ -47,6 +63,8 @@ export interface Material {
   versions: MaterialVersion[];
   /** 配布ファイル。無ければダウンロードの欄を出さない */
   downloads?: MaterialDownload[];
+  /** 作業フォルダ（ZIP）。無ければまとめてのダウンロードを出さない */
+  bundle?: MaterialBundle;
 }
 
 export const MATERIALS: Material[] = [
@@ -69,7 +87,8 @@ export const MATERIALS: Material[] = [
         label: "リサーチ後にAIが直した版",
         note: "リサーチの結果を渡して、AIに作り直させた版。",
         access: "paid",
-        htmlPath: "src/content/materials/ai-research-ui/hanaso-signup-after.html",
+        htmlPath:
+          "src/content/materials/ai-research-ui/hanaso-signup-after.html",
       },
       {
         key: "owner",
@@ -79,6 +98,33 @@ export const MATERIALS: Material[] = [
         htmlPath: "src/content/materials/hanaso-signup/owner.html",
       },
     ],
+    // セクション04: ビフォーとリサーチを1つのフォルダにまとめたもの。AIのアフターは答え合わせ用なので入れない
+    bundle: {
+      fileName: "hanaso-redesign.zip",
+      folder: "hanaso-redesign",
+      label: "作業フォルダ（ビフォー＋リサーチ4本）",
+      note: "解凍したフォルダを、そのままAI（Grok Build など）で開いて使えます。",
+      access: "paid",
+      files: [
+        { fileName: "hanaso-before.html", path: "hanaso-before.html" },
+        {
+          fileName: "research-industry-language-exchange.md",
+          path: "research/research-industry-language-exchange.md",
+        },
+        {
+          fileName: "research-industry-signup-requirements.md",
+          path: "research/research-industry-signup-requirements.md",
+        },
+        {
+          fileName: "research-ui-signup-basics.md",
+          path: "research/research-ui-signup-basics.md",
+        },
+        {
+          fileName: "research-ui-components.md",
+          path: "research/research-ui-components.md",
+        },
+      ],
+    },
     // セクション04（チャレンジ）で手元に置いて使うファイル。HTML は外部のフォントと埋め込み画像だけなので、保存してもそのまま開ける
     downloads: [
       {
@@ -138,17 +184,26 @@ export function getMaterial(slug: string): Material | undefined {
 }
 
 /** ?v= の値から版を引く。無い・不正なら最初の版に倒す */
-export function resolveVersion(material: Material, key: string | undefined): MaterialVersion {
+export function resolveVersion(
+  material: Material,
+  key: string | undefined,
+): MaterialVersion {
   return material.versions.find((v) => v.key === key) ?? material.versions[0];
 }
 
 /** /materials/{slug}/{key}.html の file 部分から版を引く。登録簿に無ければ undefined */
-export function findVersionByFile(material: Material, file: string): MaterialVersion | undefined {
+export function findVersionByFile(
+  material: Material,
+  file: string,
+): MaterialVersion | undefined {
   return material.versions.find((v) => `${v.key}.html` === file);
 }
 
 /** 配布ファイルをファイル名から引く。登録簿に無ければ undefined */
-export function findDownload(material: Material, fileName: string): MaterialDownload | undefined {
+export function findDownload(
+  material: Material,
+  fileName: string,
+): MaterialDownload | undefined {
   return material.downloads?.find((d) => d.fileName === fileName);
 }
 
@@ -174,10 +229,11 @@ export type MaterialAccessResult = "ok" | "need-login" | "need-paid";
  */
 export function checkMaterialAccess(
   version: Pick<MaterialVersion, "access">,
-  viewer: MaterialViewer
+  viewer: MaterialViewer,
 ): MaterialAccessResult {
   if (!viewer.isLoggedIn) return "need-login";
-  if (version.access === "paid" && !viewer.hasLearningAccess) return "need-paid";
+  if (version.access === "paid" && !viewer.hasLearningAccess)
+    return "need-paid";
   return "ok";
 }
 
