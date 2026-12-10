@@ -46,7 +46,10 @@ export default async function MaterialPage({ params, searchParams }: Props) {
 
   const query = await searchParams;
   const v = query.v;
-  const version = resolveVersion(material, typeof v === "string" ? v : undefined);
+  const version = resolveVersion(
+    material,
+    typeof v === "string" ? v : undefined,
+  );
   // v 以外のクエリ（例: 人が仕上げた版の ?goals=two）は本体の HTML へそのまま渡す
   const passthrough = new URLSearchParams();
   for (const [k, val] of Object.entries(query)) {
@@ -56,7 +59,8 @@ export default async function MaterialPage({ params, searchParams }: Props) {
   const access = checkMaterialAccess(version, status);
   const pagePath = `/materials/${material.slug}?v=${version.key}`;
   const htmlUrl =
-    versionHtmlUrl(material.slug, version) + (passthrough.size ? `?${passthrough}` : "");
+    versionHtmlUrl(material.slug, version) +
+    (passthrough.size ? `?${passthrough}` : "");
   const freeVersion = material.versions.find((x) => x.access === "login");
   const downloads = (material.downloads ?? []).map((d) => ({
     ...d,
@@ -82,111 +86,145 @@ export default async function MaterialPage({ params, searchParams }: Props) {
         <p className="max-w-[720px] text-[15px] leading-relaxed text-muted-foreground">
           {material.description}
         </p>
-      </header>
-
-      <nav aria-label="版の切り替え" className="mt-6 flex flex-wrap gap-2">
-        {material.versions.map((x) => {
-          const active = x.key === version.key;
-          return (
-            <Button
-              key={x.key}
-              asChild
-              size="sm"
-              variant={active ? "default" : "outline"}
-            >
-              <Link
-                href={`/materials/${material.slug}?v=${x.key}`}
-                aria-current={active ? "page" : undefined}
-                scroll={false}
-              >
-                {x.access === "paid" && <Lock aria-hidden="true" />}
-                {x.label}
-              </Link>
-            </Button>
-          );
-        })}
-      </nav>
-
-      <section className="mt-6" aria-labelledby="version-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <h2 id="version-heading" className="text-lg font-bold text-foreground">
-                {version.label}
-              </h2>
-              <Badge variant={version.access === "paid" ? "dark" : "secondary"}>
-                {ACCESS_LABEL[version.access]}
-              </Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">{version.note}</p>
-          </div>
-          {access === "ok" && (
+        {downloads.length > 0 && (
+          <div className="mt-2">
             <Button asChild size="sm" variant="outline">
-              <a href={htmlUrl} target="_blank" rel="noreferrer">
-                <ExternalLink aria-hidden="true" />
-                別タブで開く
+              <a href="#downloads">
+                <Download aria-hidden="true" />
+                使うファイルをダウンロード（{downloads.length}個）
               </a>
             </Button>
-          )}
-        </div>
+          </div>
+        )}
+      </header>
 
-        <div className="mt-4">
-          {access === "ok" ? (
-            <iframe
-              key={version.key}
-              src={htmlUrl}
-              title={`${material.title}（${version.label}）`}
-              className="h-[920px] w-full rounded-xl border border-border bg-background"
-            />
-          ) : (
-            <div className="flex flex-col items-center gap-4 rounded-xl border border-border bg-muted px-6 py-16 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-background">
-                <Lock className="h-6 w-6 text-foreground" aria-hidden="true" />
-              </div>
-              <p className="text-base font-bold text-foreground">
-                {access === "need-login"
-                  ? "ログインすると触れます"
-                  : "この版はメンバー限定です"}
-              </p>
-              <p className="max-w-[420px] text-sm leading-relaxed text-muted-foreground">
-                {access === "need-login"
-                  ? "無料の会員登録でも「" + (freeVersion?.label ?? "") + "」に触れます。"
-                  : "メンバーシップに登録すると、すべての版を触って比べられます。"}
-              </p>
-              <div className="flex flex-col gap-3 sm:flex-row">
-                {access === "need-login" && (
-                  <Button asChild size="large">
-                    <Link
-                      href={`/login?reauth=1&redirectTo=${encodeURIComponent(pagePath)}`}
-                    >
-                      <LogIn aria-hidden="true" />
-                      ログインする
-                    </Link>
-                  </Button>
-                )}
-                <Button
-                  asChild
-                  size="large"
-                  variant={access === "need-login" ? "outline" : "default"}
+      <section className="mt-8" aria-labelledby="ui-heading">
+        <h2 id="ui-heading" className="text-xl font-bold text-foreground">
+          触れるUI
+        </h2>
+        <nav aria-label="版の切り替え" className="mt-3 flex flex-wrap gap-2">
+          {material.versions.map((x) => {
+            const active = x.key === version.key;
+            return (
+              <Button
+                key={x.key}
+                asChild
+                size="sm"
+                variant={active ? "default" : "outline"}
+              >
+                <Link
+                  href={`/materials/${material.slug}?v=${x.key}`}
+                  aria-current={active ? "page" : undefined}
+                  scroll={false}
                 >
-                  <PricingCtaLink group="content_lock">メンバーシップ登録へ</PricingCtaLink>
-                </Button>
-                {access === "need-paid" && freeVersion && (
-                  <Button asChild size="large" variant="outline">
-                    <Link href={`/materials/${material.slug}?v=${freeVersion.key}`} scroll={false}>
-                      {freeVersion.label}を見る
-                    </Link>
-                  </Button>
-                )}
+                  {x.access === "paid" && <Lock aria-hidden="true" />}
+                  {x.label}
+                </Link>
+              </Button>
+            );
+          })}
+        </nav>
+
+        <div className="mt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-bold text-foreground">
+                  {version.label}
+                </h3>
+                <Badge
+                  variant={version.access === "paid" ? "dark" : "secondary"}
+                >
+                  {ACCESS_LABEL[version.access]}
+                </Badge>
               </div>
+              <p className="text-sm text-muted-foreground">{version.note}</p>
             </div>
-          )}
+            {access === "ok" && (
+              <Button asChild size="sm" variant="outline">
+                <a href={htmlUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink aria-hidden="true" />
+                  別タブで開く
+                </a>
+              </Button>
+            )}
+          </div>
+
+          <div className="mt-4">
+            {access === "ok" ? (
+              <iframe
+                key={version.key}
+                src={htmlUrl}
+                title={`${material.title}（${version.label}）`}
+                className="h-[920px] w-full rounded-xl border border-border bg-background"
+              />
+            ) : (
+              <div className="flex flex-col items-center gap-4 rounded-xl border border-border bg-muted px-6 py-16 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-background">
+                  <Lock
+                    className="h-6 w-6 text-foreground"
+                    aria-hidden="true"
+                  />
+                </div>
+                <p className="text-base font-bold text-foreground">
+                  {access === "need-login"
+                    ? "ログインすると触れます"
+                    : "この版はメンバー限定です"}
+                </p>
+                <p className="max-w-[420px] text-sm leading-relaxed text-muted-foreground">
+                  {access === "need-login"
+                    ? "無料の会員登録でも「" +
+                      (freeVersion?.label ?? "") +
+                      "」に触れます。"
+                    : "メンバーシップに登録すると、すべての版を触って比べられます。"}
+                </p>
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  {access === "need-login" && (
+                    <Button asChild size="large">
+                      <Link
+                        href={`/login?reauth=1&redirectTo=${encodeURIComponent(pagePath)}`}
+                      >
+                        <LogIn aria-hidden="true" />
+                        ログインする
+                      </Link>
+                    </Button>
+                  )}
+                  <Button
+                    asChild
+                    size="large"
+                    variant={access === "need-login" ? "outline" : "default"}
+                  >
+                    <PricingCtaLink group="content_lock">
+                      メンバーシップ登録へ
+                    </PricingCtaLink>
+                  </Button>
+                  {access === "need-paid" && freeVersion && (
+                    <Button asChild size="large" variant="outline">
+                      <Link
+                        href={`/materials/${material.slug}?v=${freeVersion.key}`}
+                        scroll={false}
+                      >
+                        {freeVersion.label}を見る
+                      </Link>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
       {downloads.length > 0 && (
-        <section className="mt-12" aria-labelledby="downloads-heading">
-          <h2 id="downloads-heading" className="text-lg font-bold text-foreground">
+        <section
+          id="downloads"
+          className="mt-12 scroll-mt-6"
+          aria-labelledby="downloads-heading"
+        >
+          <h2
+            id="downloads-heading"
+            className="text-xl font-bold text-foreground"
+          >
             ファイルのダウンロード
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -200,17 +238,29 @@ export default async function MaterialPage({ params, searchParams }: Props) {
               >
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[15px] font-bold text-foreground">{d.label}</h3>
+                    <h3 className="text-[15px] font-bold text-foreground">
+                      {d.label}
+                    </h3>
                     <Badge variant={d.access === "paid" ? "dark" : "secondary"}>
                       {ACCESS_LABEL[d.access]}
                     </Badge>
                   </div>
                   <p className="text-sm text-muted-foreground">{d.note}</p>
-                  <p className="break-all text-xs text-muted-foreground">{d.fileName}</p>
+                  <p className="break-all text-xs text-muted-foreground">
+                    {d.fileName}
+                  </p>
                 </div>
                 {d.result === "ok" ? (
-                  <Button asChild size="sm" variant="outline" className="shrink-0">
-                    <a href={downloadUrl(material.slug, d)} download={d.fileName}>
+                  <Button
+                    asChild
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                  >
+                    <a
+                      href={downloadUrl(material.slug, d)}
+                      download={d.fileName}
+                    >
                       <Download aria-hidden="true" />
                       ダウンロード
                     </a>
@@ -218,7 +268,9 @@ export default async function MaterialPage({ params, searchParams }: Props) {
                 ) : (
                   <p className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
                     <Lock className="h-4 w-4" aria-hidden="true" />
-                    {d.result === "need-login" ? "ログインが必要です" : "メンバー限定"}
+                    {d.result === "need-login"
+                      ? "ログインが必要です"
+                      : "メンバー限定"}
                   </p>
                 )}
               </li>
@@ -226,16 +278,21 @@ export default async function MaterialPage({ params, searchParams }: Props) {
           </ul>
           {hasLockedDownload && (
             <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              {access === "need-login" || downloads.some((d) => d.result === "need-login") ? (
+              {access === "need-login" ||
+              downloads.some((d) => d.result === "need-login") ? (
                 <Button asChild size="sm">
-                  <Link href={`/login?reauth=1&redirectTo=${encodeURIComponent(pagePath)}`}>
+                  <Link
+                    href={`/login?reauth=1&redirectTo=${encodeURIComponent(pagePath)}`}
+                  >
                     <LogIn aria-hidden="true" />
                     ログインする
                   </Link>
                 </Button>
               ) : (
                 <Button asChild size="sm">
-                  <PricingCtaLink group="content_lock">メンバーシップ登録へ</PricingCtaLink>
+                  <PricingCtaLink group="content_lock">
+                    メンバーシップ登録へ
+                  </PricingCtaLink>
                 </Button>
               )}
             </div>
