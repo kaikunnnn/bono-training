@@ -25,6 +25,19 @@ export interface MaterialVersion {
   htmlPath: string;
 }
 
+/** /materials/{slug} の「ファイルのダウンロード」に並べる配布ファイル（レッスンで手元に置いて使うもの） */
+export interface MaterialDownload {
+  /** 保存されるファイル名。URL /materials/{slug}/download/{fileName} にも使う（英数字と - . だけ） */
+  fileName: string;
+  label: string;
+  /** 一言の説明 */
+  note: string;
+  access: MaterialAccess;
+  /** リポジトリのルートからのパス */
+  path: string;
+  contentType: string;
+}
+
 export interface Material {
   slug: string;
   title: string;
@@ -32,6 +45,8 @@ export interface Material {
   /** どのレッスンの題材か（一覧のカードに出す） */
   lesson: string;
   versions: MaterialVersion[];
+  /** 配布ファイル。無ければダウンロードの欄を出さない */
+  downloads?: MaterialDownload[];
 }
 
 export const MATERIALS: Material[] = [
@@ -64,6 +79,57 @@ export const MATERIALS: Material[] = [
         htmlPath: "src/content/materials/hanaso-signup/owner.html",
       },
     ],
+    // セクション04（チャレンジ）で手元に置いて使うファイル。HTML は外部のフォントと埋め込み画像だけなので、保存してもそのまま開ける
+    downloads: [
+      {
+        fileName: "hanaso-before.html",
+        label: "ビフォーの画面（HTML）",
+        note: "AIが最初に作った版。これを直していきます。",
+        access: "login",
+        path: "src/content/materials/ai-research-ui/hanaso-signup.html",
+        contentType: "text/html; charset=utf-8",
+      },
+      {
+        fileName: "hanaso-ai-after.html",
+        label: "AIのアフターの画面（HTML）",
+        note: "リサーチを渡して、AIに作り直させた版。答え合わせに使います。",
+        access: "paid",
+        path: "src/content/materials/ai-research-ui/hanaso-signup-after.html",
+        contentType: "text/html; charset=utf-8",
+      },
+      {
+        fileName: "research-industry-language-exchange.md",
+        label: "業種のリサーチ：言語交換SNSの新規登録",
+        note: "言語交換SNSの各サービスが、登録で何を聞いているか。",
+        access: "paid",
+        path: "src/content/materials/hanaso-signup/research/research-industry-language-exchange.md",
+        contentType: "text/markdown; charset=utf-8",
+      },
+      {
+        fileName: "research-industry-signup-requirements.md",
+        label: "業種のリサーチ：新規登録で必ず対応すること",
+        note: "ストアの規約や法律で、新規登録に求められていること。",
+        access: "paid",
+        path: "src/content/materials/hanaso-signup/research/research-industry-signup-requirements.md",
+        contentType: "text/markdown; charset=utf-8",
+      },
+      {
+        fileName: "research-ui-signup-basics.md",
+        label: "UIのリサーチ：新規登録フローの基本の動き",
+        note: "画面ごとに、ユーザーに見えること・起きること・必ずやること。",
+        access: "paid",
+        path: "src/content/materials/hanaso-signup/research/research-ui-signup-basics.md",
+        contentType: "text/markdown; charset=utf-8",
+      },
+      {
+        fileName: "research-ui-components.md",
+        label: "UIのリサーチ：部品ごとのUI表現",
+        note: "入力欄・選択肢などの部品を、デザインシステムがどう作っているか。",
+        access: "paid",
+        path: "src/content/materials/hanaso-signup/research/research-ui-components.md",
+        contentType: "text/markdown; charset=utf-8",
+      },
+    ],
   },
 ];
 
@@ -79,6 +145,15 @@ export function resolveVersion(material: Material, key: string | undefined): Mat
 /** /materials/{slug}/{key}.html の file 部分から版を引く。登録簿に無ければ undefined */
 export function findVersionByFile(material: Material, file: string): MaterialVersion | undefined {
   return material.versions.find((v) => `${v.key}.html` === file);
+}
+
+/** 配布ファイルをファイル名から引く。登録簿に無ければ undefined */
+export function findDownload(material: Material, fileName: string): MaterialDownload | undefined {
+  return material.downloads?.find((d) => d.fileName === fileName);
+}
+
+export function downloadUrl(slug: string, download: MaterialDownload): string {
+  return `/materials/${slug}/download/${download.fileName}`;
 }
 
 export function versionHtmlUrl(slug: string, version: MaterialVersion): string {
@@ -98,7 +173,7 @@ export type MaterialAccessResult = "ok" | "need-login" | "need-paid";
  * planType や canAccessContent は is_active を見ないので使わない（解約済みの人が通るため）。
  */
 export function checkMaterialAccess(
-  version: MaterialVersion,
+  version: Pick<MaterialVersion, "access">,
   viewer: MaterialViewer
 ): MaterialAccessResult {
   if (!viewer.isLoggedIn) return "need-login";
