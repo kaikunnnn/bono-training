@@ -209,3 +209,41 @@ Deno.test("この Stripe 顧客がほかの会員のもの → 何も書かず c
   if (!result.linked) assertEquals(result.reason, "customer_owned_by_other_user");
   assertEquals(calls.length, 0);
 });
+
+// rebono #381: 再入会の復元で前回の解約日時（canceled_at）を残さない（webhook と同じ決まり）
+async function linkWithStatus(status: string | undefined) {
+  const { supabase, calls } = makeSupabaseMock();
+  const subscription = makeSubscription({
+    id: "price_std1",
+    unit_amount: 6800,
+    recurring: { interval: "month", interval_count: 1 },
+  });
+  subscription.status = status;
+  const result = await linkExistingStripeSubscription(
+    { supabase, isCustomerHeldByAnotherUser: () => Promise.resolve(false) },
+    { userId: "user_1", environment: "live", subscription }
+  );
+  return { result, row: calls.find((c) => c.table === "user_subscriptions")?.values };
+}
+
+Deno.test("canceled_at: active の契約を復元すると canceled_at を null にする", async () => {
+  const { result, row } = await linkWithStatus("active");
+  assertEquals(result.linked, true);
+  assertEquals(row?.is_active, true);
+  assertEquals("canceled_at" in (row ?? {}), true);
+  assertEquals(row?.canceled_at, null);
+});
+
+Deno.test("canceled_at: trialing の契約も canceled_at を null にする", async () => {
+  const { row } = await linkWithStatus("trialing");
+  assertEquals(row?.canceled_at, null);
+  assertEquals("canceled_at" in (row ?? {}), true);
+});
+
+Deno.test("canceled_at: active / trialing 以外（不明・past_due）は canceled_at に触れない", async () => {
+  for (const status of [undefined, "past_due", "incomplete"]) {
+    const { row } = await linkWithStatus(status);
+    assertEquals(row?.is_active, true);
+    assertEquals("canceled_at" in (row ?? {}), false);
+  }
+});

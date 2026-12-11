@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
       throw new Error("ユーザー情報の取得に失敗しました");
     }
 
-    logDebug("ユーザー認証成功", { userId: user.id, email: user.email });
+    logDebug("ユーザー認証成功", { userId: user.id });
 
     // Stripeクライアントの初期化（環境に応じて切り替え）
     const stripeSecretKey = environment === "test"

@@ -84,7 +84,7 @@ Deno.serve(async (req) => {
       return ok({ linked: false, reason: "no_email" });
     }
 
-    logDebug("リンク判定開始", { userId: user.id, email: user.email });
+    logDebug("リンク判定開始", { userId: user.id });
 
     // 既にβ側で有効なサブスクがあるなら何もしない（二重処理防止）
     const { data: existingActive } = await supabaseClient

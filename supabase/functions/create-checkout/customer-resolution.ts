@@ -8,6 +8,8 @@
  * 権限不要で高速に回すため）。必要な型はここでローカル定義する。
  */
 
+import { maskEmail } from "../_shared/log-redact.ts";
+
 // ============================================================================
 // 薄い依存インターフェース（index.ts が実際に使うメソッドだけを型定義）
 // ============================================================================
@@ -164,10 +166,10 @@ export async function resolveStripeCustomerId(
         log(
           `⚠️ 同一メールのStripe顧客が${matches.length}件ヒットしました。` +
             `${chosen.id} を再利用します（規則: activeサブスク保有 > 最新作成）`,
-          { email }
+          { userId }
         );
       } else {
-        log(`同一メールの既存Stripe顧客 ${chosen.id} を再利用します`, { email });
+        log(`同一メールの既存Stripe顧客 ${chosen.id} を再利用します`, { userId });
       }
 
       await upsertCustomerLink(deps, {
@@ -178,7 +180,7 @@ export async function resolveStripeCustomerId(
       return chosen.id;
     }
 
-    log(`同一メールのStripe顧客が見つからないため新規作成します`, { email });
+    log(`同一メールのStripe顧客が見つからないため新規作成します`, { userId });
   } else {
     log(`emailが無いため名寄せをスキップして新規作成します`, { userId });
   }
@@ -305,7 +307,7 @@ export async function findActiveStripeSubscriptions(
   if (activeSubs.length > 0) {
     log(
       `⚠️ Stripe側に${activeSubs.length}件のactive/trialingサブスクを検出しました`,
-      { email, subscriptionIds: activeSubs.map((s) => s.id) }
+      { email: maskEmail(email), subscriptionIds: activeSubs.map((s) => s.id) }
     );
   }
 

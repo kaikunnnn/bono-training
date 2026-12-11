@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
 import { MOCK_CONTENTS } from "./mock-data.ts";
 import { getUserPlanInfo, hasAccessToContent } from "./access-control.ts";
+import { headersForLog } from "./log-headers.ts";
 
 // CORSヘッダーの設定
 const corsHeaders = {
@@ -28,7 +29,8 @@ Deno.serve(async (req) => {
     logDebug('リクエスト受信:', {
       method: req.method,
       url: req.url,
-      headers: Object.fromEntries(req.headers.entries())
+      // 出してよいヘッダーだけ出す。ログイン情報・鍵は有無だけ、cookie や IP は出さない（rebono #381）
+      headers: headersForLog(req.headers)
     });
 
     let contentId: string | null = null;
@@ -139,7 +141,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    logDebug('認証済みユーザーアクセス:', { userId: user.id, email: user.email });
+    logDebug('認証済みユーザーアクセス:', { userId: user.id });
     
     // ユーザーのプラン情報を取得
     const userPlan = await getUserPlanInfo(supabaseAdmin, user.id);
