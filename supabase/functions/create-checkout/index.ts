@@ -23,6 +23,7 @@ import {
 } from "../_shared/customer-ownership.ts";
 import { normalizePricingSourceGroup } from "../_shared/pricing-source.ts";
 import { buildAttributionMetadata } from "../_shared/purchase-attribution.ts";
+import { isEmailConfirmed } from "../_shared/email-confirmed.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -96,6 +97,11 @@ Deno.serve(async (req) => {
     }
 
     logDebug("ユーザー認証成功", { userId: user.id });
+
+    // 顧客解決はメールで既存の Stripe 顧客を探して紐づけるので、メールの確認が済んだ人だけ進める（#385）
+    if (!isEmailConfirmed(user)) {
+      throw new Error("メールアドレスの確認が済んでいません。確認メールのボタンかコードで確認してから、もう一度お試しください。");
+    }
 
     // Stripeクライアントの初期化（環境変数に応じたAPIキーを使用）
     const stripe = createStripeClient(ENVIRONMENT);

@@ -96,9 +96,10 @@ function hasMemberAccess(planType: string): boolean {
  * 手順:
  * 1. price から plan_type/duration を導出（derivePlanFromPrice）。
  *    導出不能なら **リンク中止** し price情報を errorLog（fail loud）→ price_unresolved。
- * 2. stripe_customers を upsert（user_id+environment）。
+ * 2. user_subscriptions を upsert（user_id+environment, is_active=true 等）。
+ * 3. stripe_customers を upsert（user_id+environment）。
  *    webhookイベントの届き先を、実際にサブスクを持つ customer に正す。
- * 3. user_subscriptions を upsert（user_id+environment, is_active=true 等）。
+ *    2. が失敗したら書かない（顧客の紐づけだけが残らないように）。
  *
  * DB書き込みが失敗した場合は linked:false を返す（呼び出し側で「復元しました」を返さない）。
  */
@@ -144,8 +145,7 @@ export async function linkExistingStripeSubscription(
 
   // 2-0. この顧客がほかの会員のものなら結びつけない（#388）
   //      メールアドレス変更直後に Stripe 側だけ古いアドレスが残っていると、古いアドレスで登録した別人が
-  //      ここに来る。stripe_customers を先に書いてしまうと、user_subscriptions が失敗しても行が残り、
-  //      その人がポータルで元の会員の顧客を開けてしまう
+  //      ここに来る。顧客の紐づけだけが残ると、その人がポータルで元の会員の顧客を開けてしまう
   if (await deps.isCustomerHeldByAnotherUser(customerId)) {
     errorLog("❌ [subscription-link] この Stripe 顧客はほかの会員のものです。リンクを中止します", {
       userId,
@@ -156,26 +156,7 @@ export async function linkExistingStripeSubscription(
     return { linked: false, reason: "customer_owned_by_other_user" };
   }
 
-  // 2. stripe_customers を upsert（webhookイベントの届き先を正す）
-  const { error: customerError } = await deps.supabase.from("stripe_customers").upsert(
-    {
-      user_id: userId,
-      stripe_customer_id: customerId,
-      environment,
-    },
-    { onConflict: "user_id,environment" }
-  );
-
-  if (customerError) {
-    errorLog("❌ [subscription-link] stripe_customers upsert 失敗", {
-      userId,
-      customerId,
-      error: customerError,
-    });
-    return { linked: false, reason: "customer_upsert_failed" };
-  }
-
-  // 3. user_subscriptions を upsert（is_active=true で復元）
+  // 2. user_subscriptions を upsert（is_active=true で復元）
   //    契約が active / trialing の時だけ、前回の解約日時（canceled_at）を消す（rebono #381。webhook と同じ決まり）
   const activation = isActivatingStatus(subscription.status)
     ? withCanceledAtCleared({ is_active: true as const })
@@ -207,6 +188,27 @@ export async function linkExistingStripeSubscription(
       error: subError,
     });
     return { linked: false, reason: "subscription_upsert_failed" };
+  }
+
+  // 3. stripe_customers を upsert（webhookイベントの届き先を正す）
+  //    契約の書き込み（2.）が成功してから行う。先に書くと、契約の書き込みが失敗しても
+  //    顧客の紐づけだけが残り、以後の webhook がこのユーザーに届いてしまう（#385 レビュー）
+  const { error: customerError } = await deps.supabase.from("stripe_customers").upsert(
+    {
+      user_id: userId,
+      stripe_customer_id: customerId,
+      environment,
+    },
+    { onConflict: "user_id,environment" }
+  );
+
+  if (customerError) {
+    errorLog("❌ [subscription-link] stripe_customers upsert 失敗", {
+      userId,
+      customerId,
+      error: customerError,
+    });
+    return { linked: false, reason: "customer_upsert_failed" };
   }
 
   log("✅ [subscription-link] 既存Stripe契約をβ DBへ復元しました", {

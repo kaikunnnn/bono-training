@@ -5,7 +5,13 @@ const trackEvent = vi.fn();
 vi.mock("@/lib/analytics", () => ({ trackEvent: (...a: unknown[]) => trackEvent(...a) }));
 
 const signUp = vi.fn();
-vi.mock("@/app/(auth)/actions", () => ({ signUp: (...a: unknown[]) => signUp(...a) }));
+const verifySignupCode = vi.fn();
+const resendSignupConfirmation = vi.fn();
+vi.mock("@/app/(auth)/actions", () => ({
+  signUp: (...a: unknown[]) => signUp(...a),
+  verifySignupCode: (...a: unknown[]) => verifySignupCode(...a),
+  resendSignupConfirmation: (...a: unknown[]) => resendSignupConfirmation(...a),
+}));
 
 let search = "";
 vi.mock("next/navigation", () => ({
@@ -81,6 +87,53 @@ describe("プランを選んで来た人の登録画面", () => {
     const fd = signUp.mock.calls[0][0] as FormData;
     expect(fd.get("redirectTo")).toBe(WITH_PLAN_REDIRECT);
     expect(trackEvent).toHaveBeenCalledWith("signup_click", { has_plan: true });
+  });
+});
+
+describe("メール確認が要る設定で登録したとき（Confirm email 有効）", () => {
+  beforeEach(() => {
+    trackEvent.mockClear();
+    signUp.mockReset();
+    verifySignupCode.mockReset();
+    resendSignupConfirmation.mockReset();
+    search = WITH_PLAN;
+  });
+
+  it("確認メールを送りました画面に切り替わり、コードと redirectTo で確認する", async () => {
+    signUp.mockResolvedValue({ needsEmailConfirmation: true });
+    verifySignupCode.mockResolvedValue({ error: "確認コードが正しくないか、有効期限が切れています。" });
+    render(<SignupPage />);
+    fill("a@example.com", "abcdefghijkl1");
+    fireEvent.click(screen.getByRole("button", { name: /支払いへ進む/ }));
+
+    await screen.findByRole("heading", { level: 2, name: "確認メールを送りました" });
+    expect(screen.getByText(/a@example\.com に届いたメール/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("パスワード")).toBeNull();
+    // 登録済みのアドレスには届かないので、誰にでもログインへの道を出す（登録の有無は出さない）
+    expect(screen.getByRole("link", { name: "ログインする" })).toHaveAttribute(
+      "href",
+      `/login?redirectTo=${encodeURIComponent(WITH_PLAN_REDIRECT)}`,
+    );
+    // 送り直しは60秒たつまで押せない
+    expect(screen.getByRole("button", { name: /確認メールを送り直す（\d+秒後）/ })).toBeDisabled();
+
+    const submit = screen.getByRole("button", { name: "確認する" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("確認コード（6桁）"), { target: { value: "12a3456" } });
+    expect(submit).not.toBeDisabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(verifySignupCode).toHaveBeenCalledWith("a@example.com", "123456", WITH_PLAN_REDIRECT, "abcdefghijkl1"));
+    expect(await screen.findByText(/確認コードが正しくないか/)).toBeInTheDocument();
+  });
+
+  it("メールアドレスを変えると登録フォームに戻る", async () => {
+    signUp.mockResolvedValue({ needsEmailConfirmation: true });
+    render(<SignupPage />);
+    fill("a@example.com", "abcdefghijkl1");
+    fireEvent.click(screen.getByRole("button", { name: /支払いへ進む/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "メールアドレスを変える" }));
+    expect(screen.getByLabelText("メールアドレス")).toHaveValue("a@example.com");
+    expect(screen.getByLabelText("パスワード")).toHaveValue("");
   });
 });
 

@@ -10,6 +10,12 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/services/stripe-email-sync", () => ({
   syncStripeCustomerEmail: (...a: unknown[]) => syncStripeCustomerEmail(...a),
 }));
+vi.mock("@/lib/link-stripe-subscription", () => ({
+  linkExistingStripeSubscriptionBestEffort: vi.fn(),
+}));
+vi.mock("@/lib/auth-confirm-password", () => ({
+  settlePasswordAfterConfirm: vi.fn(async () => "ok"),
+}));
 vi.mock("@/lib/monitoring", () => ({
   reportAuthError: (...a: unknown[]) => reportAuthError(...a),
 }));
@@ -110,10 +116,41 @@ describe("/auth/confirm メールアドレス変更（#388）", () => {
     expect(verifyOtp).not.toHaveBeenCalled();
   });
 
-  it("ほかの type は今まで通り GET で検証（recovery）", async () => {
-    verifyOtp.mockResolvedValue({ data: { session: { access_token: "t" } }, error: null });
+  it("ほかの type（recovery）も GET では検証せず、確認ボタンの画面へ送る（#385）", async () => {
     const res = await get("token_hash=h&type=recovery");
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.pathname).toBe("/auth/verify-email");
+    expect(loc.searchParams.get("token_hash")).toBe("h");
+    expect(loc.searchParams.get("type")).toBe("recovery");
+    expect(verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("確認ボタン（フォームに token_hash あり）の POST で recovery を検証 → 303 で /auth/update-password", async () => {
+    verifyOtp.mockResolvedValue({ data: { session: { access_token: "t" }, user: null }, error: null });
+    const body = new URLSearchParams({ token_hash: "h", type: "recovery", next: "/" }).toString();
+    const res = await POST(
+      new NextRequest(`${ORIGIN}/auth/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      })
+    );
+    expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe(`${ORIGIN}/auth/update-password`);
+    expect(verifyOtp).toHaveBeenCalledWith({ token_hash: "h", type: "recovery" });
     expect(syncStripeCustomerEmail).not.toHaveBeenCalled();
+  });
+
+  it("フォームで email_change を送っても、cookie の流れ以外では確定しない", async () => {
+    const body = new URLSearchParams({ token_hash: "h", type: "email_change", next: "/" }).toString();
+    const res = await POST(
+      new NextRequest(`${ORIGIN}/auth/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      })
+    );
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/login?error=invalid_token`);
+    expect(verifyOtp).not.toHaveBeenCalled();
   });
 });
