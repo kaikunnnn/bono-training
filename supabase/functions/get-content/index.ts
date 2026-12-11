@@ -3,6 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
 import { MOCK_CONTENTS } from "./mock-data.ts";
 import { getUserPlanInfo, hasAccessToContent } from "./access-control.ts";
+import { headersForLog } from "./log-headers.ts";
 
 // CORSヘッダーの設定
 const corsHeaders = {
@@ -28,13 +29,8 @@ Deno.serve(async (req) => {
     logDebug('リクエスト受信:', {
       method: req.method,
       url: req.url,
-      // ログイン情報（JWT の中にメールアドレスが入っている）や鍵は値を出さない（rebono #381）
-      headers: Object.fromEntries(
-        [...req.headers.entries()].map(([k, v]) => [
-          k,
-          /^(authorization|apikey|cookie)$/i.test(k) ? '(省略)' : v,
-        ])
-      )
+      // 出してよいヘッダーだけ出す。ログイン情報・鍵は有無だけ、cookie や IP は出さない（rebono #381）
+      headers: headersForLog(req.headers)
     });
 
     let contentId: string | null = null;
