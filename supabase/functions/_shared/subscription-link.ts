@@ -11,6 +11,7 @@
  */
 
 import { derivePlanFromPrice, type StripePriceLike } from "./plan-utils.ts";
+import { isActivatingStatus, withCanceledAtCleared } from "./subscription-rows.ts";
 
 // ============================================================================
 // 薄い依存インターフェース
@@ -45,6 +46,11 @@ export interface LinkSupabaseLike {
 
 export interface SubscriptionLinkDeps {
   supabase: LinkSupabaseLike;
+  /**
+   * この Stripe 顧客を、ほかの会員がすでに持っているか（#388）。true なら結びつけない。
+   * 実装は ./customer-ownership.ts の isCustomerHeldByAnotherUser を使う
+   */
+  isCustomerHeldByAnotherUser: (customerId: string) => Promise<boolean>;
   log?: (message: string, details?: unknown) => void;
   errorLog?: (message: string, details?: unknown) => void;
 }
@@ -72,7 +78,11 @@ export type LinkResult =
     }
   | {
       linked: false;
-      reason: "price_unresolved" | "customer_upsert_failed" | "subscription_upsert_failed";
+      reason:
+        | "price_unresolved"
+        | "customer_owned_by_other_user"
+        | "customer_upsert_failed"
+        | "subscription_upsert_failed";
     };
 
 /** standard / feedback はメンバーアクセス権あり（webhook determineMembershipAccess と同義） */
@@ -133,11 +143,28 @@ export async function linkExistingStripeSubscription(
     ? new Date(subscription.cancel_at * 1000).toISOString()
     : null;
 
+  // 2-0. この顧客がほかの会員のものなら結びつけない（#388）
+  //      メールアドレス変更直後に Stripe 側だけ古いアドレスが残っていると、古いアドレスで登録した別人が
+  //      ここに来る。顧客の紐づけだけが残ると、その人がポータルで元の会員の顧客を開けてしまう
+  if (await deps.isCustomerHeldByAnotherUser(customerId)) {
+    errorLog("❌ [subscription-link] この Stripe 顧客はほかの会員のものです。リンクを中止します", {
+      userId,
+      environment,
+      subscriptionId: subscription.id,
+      customerId,
+    });
+    return { linked: false, reason: "customer_owned_by_other_user" };
+  }
+
   // 2. user_subscriptions を upsert（is_active=true で復元）
+  //    契約が active / trialing の時だけ、前回の解約日時（canceled_at）を消す（rebono #381。webhook と同じ決まり）
+  const activation = isActivatingStatus(subscription.status)
+    ? withCanceledAtCleared({ is_active: true as const })
+    : { is_active: true as const };
   const { error: subError } = await deps.supabase.from("user_subscriptions").upsert(
     {
       user_id: userId,
-      is_active: true,
+      ...activation,
       plan_type: plan.planType,
       duration: plan.duration,
       plan_members: memberAccess,

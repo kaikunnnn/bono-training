@@ -10,6 +10,7 @@ import {
 } from "@/lib/subscription";
 import { CustomerPortalButton } from "@/components/subscription/CustomerPortalButton";
 import { PricingFinal } from "../dev/pricing-final/PricingFinal";
+import { jstYearMonthDayLabel } from "@/lib/member-mail/dates";
 
 /**
  * 料金プラン（本番ページ）。
@@ -88,12 +89,9 @@ async function buildAchievementSlot() {
 }
 
 /** 日付を「YYYY年M月D日」に整形する。 */
+/** 次回更新日は日本時間の日付で出す（更新前の声かけのメールと同じ数え方。サーバーは UTC のため） */
 function formatDate(dateString: string): string {
-  return new Date(dateString).toLocaleDateString("ja-JP", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  return jstYearMonthDayLabel(dateString);
 }
 
 export default async function SubscriptionPage() {

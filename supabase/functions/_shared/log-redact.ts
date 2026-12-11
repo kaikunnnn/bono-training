@@ -74,6 +74,11 @@ const EMAIL_IN_TEXT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 /** 文章の中に混ざったメールアドレスをすべて伏せ字にする（外部 API のエラー文など） */
 export function maskEmailsInText(value: unknown): string {
   if (value === null || value === undefined) return "";
-  const text = typeof value === "string" ? value : String(value);
-  return text.replace(EMAIL_IN_TEXT, (m) => maskEmail(m));
+  try {
+    const text = typeof value === "string" ? value : String(value);
+    return text.replace(EMAIL_IN_TEXT, (m) => maskEmail(m));
+  } catch {
+    // toString が例外を投げる値など。ログのせいで処理を止めない
+    return "***";
+  }
 }

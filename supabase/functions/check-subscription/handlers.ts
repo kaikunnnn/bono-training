@@ -101,7 +101,7 @@ export async function handleAuthenticatedRequest(authHeader: string): Promise<Re
       return createUnauthenticatedResponse();
     }
 
-    logDebug("ユーザー取得成功", { userId: user.id, email: user.email });
+    logDebug("ユーザー取得成功", { userId: user.id });
 
     // データベースからの購読情報を優先チェック
     logDebug("getUserSubscription 呼び出し開始", { userId: user.id });

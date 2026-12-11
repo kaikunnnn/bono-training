@@ -1,8 +1,9 @@
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
 import { MOCK_CONTENTS } from "./mock-data.ts";
 import { getUserPlanInfo, hasAccessToContent } from "./access-control.ts";
+import { headersForLog } from "./log-headers.ts";
 
 // CORSヘッダーの設定
 const corsHeaders = {
@@ -18,7 +19,7 @@ function logDebug(message: string, data?: any) {
 }
 
 // メインハンドラー
-serve(async (req) => {
+Deno.serve(async (req) => {
   // CORS プリフライトリクエストの処理
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -28,7 +29,8 @@ serve(async (req) => {
     logDebug('リクエスト受信:', {
       method: req.method,
       url: req.url,
-      headers: Object.fromEntries(req.headers.entries())
+      // 出してよいヘッダーだけ出す。ログイン情報・鍵は有無だけ、cookie や IP は出さない（rebono #381）
+      headers: headersForLog(req.headers)
     });
 
     let contentId: string | null = null;
@@ -76,7 +78,7 @@ serve(async (req) => {
     // Supabase クライアントを初期化
     const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+      getSupabaseSecretKey(),
       { global: { headers: { Authorization: req.headers.get('Authorization')! } } }
     );
     
@@ -139,7 +141,7 @@ serve(async (req) => {
       }
     }
 
-    logDebug('認証済みユーザーアクセス:', { userId: user.id, email: user.email });
+    logDebug('認証済みユーザーアクセス:', { userId: user.id });
     
     // ユーザーのプラン情報を取得
     const userPlan = await getUserPlanInfo(supabaseAdmin, user.id);

@@ -38,12 +38,28 @@ enable_confirmations = false
 subject = "BONOへようこそ — メールアドレスの確認"
 content_path = "./supabase/templates/confirmation.html"
 
+[auth.email.template.email_change]
+subject = "BONOのメールアドレス変更の確認"
+content_path = "./supabase/templates/email_change.html"
+
+# メールアドレスが変わったとき、古いアドレスへ知らせる（#388）。本番はダッシュボードの
+# Authentication → Emails → Security の「Email address changed」を有効にし、同じ文面を貼る
+[auth.email.notification.email_changed]
+enabled = true
+subject = "BONOのメールアドレスが変更されました"
+content_path = "./supabase/templates/email_changed_notification.html"
+
 [auth.email.template.recovery]
 subject = "BONOパスワードの再設定"
 content_path = "./supabase/templates/recovery.html"
 
 [functions]
 # Edge Functions設定
+#
+# verify_jwt は本番の現在の設定値（2026-11-06 list_edge_functions で確認）をそのまま書いている。
+# ここに書かない関数は再デプロイで true に変わるので、関数を増やしたら必ず追記する。
+# 本番にあってリポに無い関数（get-mdx-content / get-task-content / get-training-meta /
+# debug-storage）は実体が無いのでここには書かない。
 
 # Stripe Webhook用の設定 - JWT検証を無効化
 # Stripeは Authorization ヘッダーを送信しないため、JWT検証を無効にする必要がある
@@ -58,3 +74,50 @@ verify_jwt = false
 # 未認証リクエストでの Stripe API 叩き（DoS）を入口で弾く。
 [functions.link-stripe-subscription]
 verify_jwt = true
+
+[functions.check-migrated-user]
+verify_jwt = false
+
+[functions.check-subscription]
+verify_jwt = true
+
+[functions.clear-migrated-flag]
+verify_jwt = true
+
+[functions.create-checkout]
+verify_jwt = false
+
+[functions.create-customer-portal]
+verify_jwt = true
+
+# メールアドレス変更後に Stripe の顧客メールを合わせる（#388）。
+# 会員のトークンか、定期実行の secret キー（JWT ではない）で呼ぶため、ゲートウェイの JWT 検証は切り、関数の中で確かめる
+[functions.sync-customer-email]
+verify_jwt = false
+
+[functions.fetch-ogp]
+verify_jwt = true
+
+[functions.get-content]
+verify_jwt = true
+
+[functions.get-plan-prices]
+verify_jwt = true
+
+[functions.get-training-content]
+verify_jwt = true
+
+[functions.get-training-detail]
+verify_jwt = true
+
+[functions.get-training-list]
+verify_jwt = true
+
+[functions.preview-subscription-change]
+verify_jwt = true
+
+[functions.update-subscription]
+verify_jwt = true
+
+[functions.webflow-series]
+verify_jwt = false

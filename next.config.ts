@@ -65,6 +65,12 @@ const nextConfig: NextConfig = {
       "./src/content/materials/ai-research-ui/hanaso-signup-after.html",
       "./src/content/materials/hanaso-signup/owner.html",
     ],
+    // 配布ファイル（materials-utils の downloads）
+    "/materials/\\[slug\\]/download/\\[name\\]": [
+      "./src/content/materials/ai-research-ui/hanaso-signup.html",
+      "./src/content/materials/ai-research-ui/hanaso-signup-after.html",
+      "./src/content/materials/hanaso-signup/research/*.md",
+    ],
   },
   async redirects() {
     return [

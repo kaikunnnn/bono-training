@@ -30,3 +30,8 @@ Deno.test("maskEmailsInText: 文章の中のアドレスを全部伏せる", () 
   assertEquals(maskEmailsInText(undefined), "");
   assertEquals(maskEmailsInText("no email here"), "no email here");
 });
+
+Deno.test("maskEmailsInText: toString が例外を投げる値でも例外を出さない", () => {
+  const broken = { toString: () => { throw new Error("boom"); } };
+  assertEquals(maskEmailsInText(broken), "***");
+});

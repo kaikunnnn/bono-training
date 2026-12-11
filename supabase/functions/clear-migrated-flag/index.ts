@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getSupabaseSecretKey, getSupabasePublishableKey } from "../_shared/supabase-keys.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -17,7 +17,7 @@ const corsHeaders = {
  * 「パスワード再設定が必要です」という移行ユーザー向けメッセージが
  * 表示されなくなる。
  */
-serve(async (req) => {
+Deno.serve(async (req) => {
   // Handle CORS preflight request
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -45,11 +45,11 @@ serve(async (req) => {
 
     // Create Supabase client with service role key for admin operations
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabaseServiceKey = getSupabaseSecretKey();
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
 
     // Create Supabase client with user's token to get user info
-    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const supabaseAnonKey = getSupabasePublishableKey();
     const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
       global: {
         headers: {
@@ -69,12 +69,12 @@ serve(async (req) => {
       );
     }
 
-    console.log(`Clearing migrated_from flag for user: ${user.email} (${user.id})`);
+    console.log(`Clearing migrated_from flag for user: ${user.id}`);
 
     // Check if user has migrated_from in metadata
     const currentMetadata = user.user_metadata || {};
     if (!currentMetadata.migrated_from) {
-      console.log(`User ${user.email} does not have migrated_from flag, skipping`);
+      console.log(`User ${user.id} does not have migrated_from flag, skipping`);
       return new Response(
         JSON.stringify({ success: true, message: "No migration flag to clear" }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -97,7 +97,7 @@ serve(async (req) => {
       );
     }
 
-    console.log(`Successfully cleared migrated_from flag for user: ${user.email}`);
+    console.log(`Successfully cleared migrated_from flag for user: ${user.id}`);
 
     return new Response(
       JSON.stringify({ success: true, message: "Migration flag cleared successfully" }),

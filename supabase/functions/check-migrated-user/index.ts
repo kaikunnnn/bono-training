@@ -1,5 +1,6 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { getSupabaseSecretKey } from "../_shared/supabase-keys.ts";
+import { maskEmail } from "../_shared/log-redact.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -7,7 +8,7 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   // Handle CORS preflight request
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -43,11 +44,11 @@ serve(async (req) => {
 
     // Create Supabase client with service role key
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabaseServiceKey = getSupabaseSecretKey();
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const normalizedEmail = email.toLowerCase().trim();
-    console.log(`Checking migrated user for email: ${normalizedEmail}`);
+    console.log(`Checking migrated user for email: ${maskEmail(normalizedEmail)}`);
 
     // Use direct SQL query via RPC to check auth.users
     // This is more efficient than paginating through all users
@@ -64,7 +65,13 @@ serve(async (req) => {
       );
     }
 
-    console.log(`RPC result:`, data);
+    // 返ってきた行をそのまま出さない（メールアドレスが入りうる。rebono #381）。使う2つの値だけ出す
+    const first = Array.isArray(data) ? data[0] : null;
+    console.log(`RPC result:`, {
+      rows: Array.isArray(data) ? data.length : 0,
+      user_exists: first?.user_exists ?? null,
+      is_migrated: first?.is_migrated ?? null,
+    });
 
     if (!data || data.length === 0) {
       return new Response(

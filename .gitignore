@@ -53,3 +53,6 @@ issue-fleet-logs
 
 # ローカルの Supabase CLI が作る一時ファイル（鍵を含むことがある）
 supabase/.temp/
+
+# deno test の副産物（Edge Function のデプロイには使わない）
+/deno.lock
