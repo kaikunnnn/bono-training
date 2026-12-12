@@ -11,6 +11,10 @@ import {
 } from "@/lib/analytics";
 import type { PlanType } from "@/types/subscription";
 import type { SuccessType } from "@/components/subscription/SubscriptionSuccessContent";
+import {
+  shuffledFirstHeardOrder,
+  type FirstHeardAnswer,
+} from "@/lib/acquisition/first-heard-utils";
 
 type PlanDuration = 1 | 3;
 
@@ -33,6 +37,8 @@ export default function SubscriptionSuccessPage() {
   const [planType, setPlanType] = useState<PlanType | null>(null);
   const [duration, setDuration] = useState<PlanDuration | null>(null);
   const [renewalDate, setRenewalDate] = useState<string | null>(null);
+  // 「最初に知った場所」の質問（rebono #389）。出すときだけ並びが入る
+  const [firstHeardOrder, setFirstHeardOrder] = useState<FirstHeardAnswer[] | null>(null);
 
   // URLパラメータからタイプを判定（プラン変更の場合: ?type=updated&plan=xxx&duration=x）
   const successType: SuccessType =
@@ -97,6 +103,23 @@ export default function SubscriptionSuccessPage() {
               ? subscription.cancel_at
               : subscription.current_period_end;
           setRenewalDate(formatRenewalDate(rawRenewal));
+
+          // 新規加入のときだけ、初めての人に1回だけ聞く（サーバーが1人1行で判定）。
+          // 失敗しても画面は普段どおり出す
+          if (successType === "new") {
+            try {
+              const order = shuffledFirstHeardOrder();
+              const res = await fetch("/api/acquisition/first-heard", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "claim", order }),
+              });
+              const json = res.ok ? await res.json() : null;
+              if (json?.show === true) setFirstHeardOrder(order);
+            } catch {
+              // 聞けなくても入会直後の画面には関係しない
+            }
+          }
         }
 
         setIsLoading(false);
@@ -163,6 +186,7 @@ export default function SubscriptionSuccessPage() {
         renewalDate={renewalDate}
         isLoading={isLoading}
         error={error}
+        firstHeardOrder={firstHeardOrder}
       />
     );
   }
