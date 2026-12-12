@@ -33,6 +33,8 @@ import {
   CONFETTI_DELAY,
 } from "./celebration";
 import type { PlanType } from "@/types/subscription";
+import type { FirstHeardAnswer } from "@/lib/acquisition/first-heard-utils";
+import { FirstHeardQuestion } from "./FirstHeardQuestion";
 
 interface NewSubscriberSuccessContentProps {
   planType: PlanType | null;
@@ -41,6 +43,8 @@ interface NewSubscriberSuccessContentProps {
   renewalDate: string | null;
   isLoading: boolean;
   error: string | null;
+  /** 「最初に知った場所」の質問を出すときの並び（出さないときは null）。rebono #389 */
+  firstHeardOrder?: FirstHeardAnswer[] | null;
 }
 
 /** 7ステップ・オンボーディングのやること（文言は後日変更の可能性あり） */
@@ -52,7 +56,7 @@ const ONBOARDING_STEPS: { step: string; title: string }[] = [
 
 export const NewSubscriberSuccessContent: React.FC<
   NewSubscriberSuccessContentProps
-> = ({ planType, duration, renewalDate, isLoading, error }) => {
+> = ({ planType, duration, renewalDate, isLoading, error, firstHeardOrder = null }) => {
   // ローディング表示（従来画面と同じトーン）
   if (isLoading) {
     return (
@@ -96,6 +100,7 @@ export const NewSubscriberSuccessContent: React.FC<
       planType={planType}
       duration={duration}
       renewalDate={renewalDate}
+      firstHeardOrder={firstHeardOrder}
     />
   );
 };
@@ -107,10 +112,12 @@ function NewSubscriberSuccessView({
   planType,
   duration,
   renewalDate,
+  firstHeardOrder,
 }: {
   planType: PlanType | null;
   duration?: 1 | 3 | null;
   renewalDate: string | null;
+  firstHeardOrder: FirstHeardAnswer[] | null;
 }) {
   const iconRef = useRef<HTMLDivElement>(null);
 
@@ -146,8 +153,15 @@ function NewSubscriberSuccessView({
           </Reveal>
         </header>
 
+        {/* 1.5 「最初に知った場所」を1問だけ（任意・1人1回）。rebono #389 */}
+        {firstHeardOrder && (
+          <Reveal index={1} className="pt-8 block">
+            <FirstHeardQuestion order={firstHeardOrder} />
+          </Reveal>
+        )}
+
         {/* 2. オンボーディング導線（白カード・CTAを主役に） */}
-        <Reveal index={1} className="pt-10 block">
+        <Reveal index={firstHeardOrder ? 2 : 1} className={firstHeardOrder ? "pt-6 block" : "pt-10 block"}>
           <div className="bg-white rounded-[30px] p-6">
             <div className="flex flex-col gap-3 pb-6">
               <h2 className="font-rounded-mplus font-extrabold text-xl leading-9 text-text-secondary">
